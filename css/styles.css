@@ -106,6 +106,9 @@ body:not(.has-place) .mapwrap { display: none; }
 .sign.empty { background: transparent; color: var(--muted); border: 2px dashed var(--line); padding: 8px; align-items: center; min-height: 58px; }
 .sign .na { font: 600 15px/1.1 var(--head); text-align: center; }
 .sign.big { font-size: 56px; min-width: 150px; padding: 10px 14px 20px; background: var(--hot); }
+.sign.big.avg { background: var(--sign); }
+.src .below { color: light-dark(#0b7a3b, #5fd48f); font-weight: 600; }
+.src .above { color: var(--hot); font-weight: 600; }
 .sign.big .per { font-size: 12px; bottom: 5px; }
 
 /* ---------- summary ---------- */

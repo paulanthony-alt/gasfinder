@@ -48,6 +48,7 @@ export const DEFAULTS = {
   mpg: 28,
   l100: 8.5,
   tankerkoenigKey: '',
+  eiaKey: '',
 };
 
 export function loadSettings() {

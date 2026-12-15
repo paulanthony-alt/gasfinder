@@ -46,3 +46,11 @@ export function demoStations({ lat, lon }, radiusKm) {
     };
   });
 }
+
+/** Sample area averages, shaped like the EIA ones. */
+export const DEMO_AVERAGES = () => {
+  const d = new Date(Date.now() - 2 * 86400 * 1000);
+  const period = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const a = (value) => ({ value, area: 'Sample area', period });
+  return { regular: a(3.149), midgrade: a(3.599), premium: a(3.949), diesel: a(3.719) };
+};

@@ -98,6 +98,7 @@ export async function searchPlace(text) {
     lon: +hit.lon,
     label: shortLabel(hit.address) || hit.display_name.split(',')[0],
     country: hit.address?.country_code || '',
+    region: regionCode(hit.address),
   };
 }
 
@@ -106,14 +107,19 @@ export async function reversePlace({ lat, lon }) {
   try {
     const url = `${NOMINATIM}/reverse?format=jsonv2&zoom=14&addressdetails=1&lat=${lat}&lon=${lon}`;
     const hit = await fetchJson(url, { headers: { 'Accept-Language': navigator.language } }, 10000);
-    return { label: shortLabel(hit.address) || 'your location', country: hit.address?.country_code || '' };
+    return { label: shortLabel(hit.address) || 'your location', country: hit.address?.country_code || '', region: regionCode(hit.address) };
   } catch {
-    return { label: 'your location', country: '' };
+    return { label: 'your location', country: '', region: '' };
   }
+}
+
+/** State or province code, e.g. 'OH' from 'US-OH'. */
+function regionCode(a = {}) {
+  return (a['ISO3166-2-lvl4'] || '').split('-')[1] || '';
 }
 
 function shortLabel(a = {}) {
   const place = a.city || a.town || a.village || a.suburb || a.hamlet || a.county || '';
-  const region = a.state_code || a.state || a.country || '';
+  const region = (a.country_code === 'us' && regionCode(a)) || a.state || a.country || '';
   return [place, region].filter(Boolean).join(', ');
 }

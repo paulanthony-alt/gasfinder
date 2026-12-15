@@ -7,7 +7,8 @@ import {
 } from './store.js';
 import { fetchStations, searchPlace, reversePlace } from './stations.js';
 import { fetchPrices, mergeStations, applyReports, coverageFor, SOURCE_LABEL } from './prices.js';
-import { DEMO_PLACE, demoStations } from './demo.js';
+import { DEMO_PLACE, demoStations, DEMO_AVERAGES } from './demo.js';
+import { fetchAverages } from './averages.js';
 
 {
   const $ = (s) => document.querySelector(s);
@@ -27,6 +28,7 @@ import { DEMO_PLACE, demoStations } from './demo.js';
     loading: false,
     selected: null,
     providers: [],
+    averages: {}, // EIA weekly area averages, $/gal, by grade
   };
 
   // ---------- units & formatting ----------
@@ -54,6 +56,22 @@ import { DEMO_PLACE, demoStations } from './demo.js';
     const symFirst = parts.findIndex((p) => p.type === 'currency') < parts.findIndex((p) => p.type === 'integer');
     const num = parts.filter((p) => !['currency', 'literal'].includes(p.type)).map((p) => p.value).join('');
     return { sym, symFirst, main: num.slice(0, -1), tenth: num.slice(-1) };
+  }
+
+  /** The EIA area average for the current grade, in the display unit. */
+  function areaAvg() {
+    const a = state.averages[state.settings.grade];
+    if (!a) return null;
+    const week = new Date(`${a.period}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return { ...a, value: convertPrice(a.value, 'gal', volUnit()), currency: 'USD', week };
+  }
+
+  /** "12¢ below" / "5¢ above" / "at"; d = price - average. */
+  function diffText(d, currency) {
+    const abs = Math.abs(d);
+    if (abs < 0.005) return 'right at';
+    const amt = currency === 'USD' && volUnit() === 'gal' ? `${Math.round(abs * 100)}¢` : money(abs, currency, 2);
+    return `${amt} ${d < 0 ? 'below' : 'above'}`;
   }
 
   // ---------- derived rows ----------
@@ -132,9 +150,13 @@ import { DEMO_PLACE, demoStations } from './demo.js';
       el.innerHTML = `<div class="hero quiet"><p class="lead">No stations within ${esc(radius)} of ${esc(state.place.label)}.</p><p>Try a wider radius.</p></div>`;
       return;
     }
+    const aa = areaAvg();
     if (!cheapest) {
       el.innerHTML = `<div class="hero quiet">
-        <p class="lead">${state.rows.length} stations within ${esc(radius)}, no ${esc(gradeLabel)} prices yet.</p>
+        ${aa ? `<span class="kicker">${esc(aa.area)} average ${esc(gradeLabel)}, week of ${esc(aa.week)}</span>
+          <span class="hero-main">${priceSign({ price: aa.value, currency: aa.currency }, 'big avg')}
+          <span class="hero-txt"><strong>≈ ${esc(money(aa.value * fill, aa.currency, 2))}</strong><span>for a ${fill} ${volUnit()} fill-up at the average price</span></span></span>` : ''}
+        <p class="lead">${state.rows.length} stations within ${esc(radius)}, no station prices yet.</p>
         <p>${esc(noPriceHint())}</p></div>`;
       return;
     }
@@ -146,7 +168,8 @@ import { DEMO_PLACE, demoStations } from './demo.js';
         <span class="hero-txt"><strong>${esc(cheapest.s.name)}</strong>
         <span>${esc(formatDistance(cheapest.km, u))} ${esc(cheapest.dir)} · ≈ ${esc(formatMinutes(cheapest.drive.minutes))} drive</span></span></span>
       <span class="facts">
-        ${priced > 1 && save > 0.0005 ? `<span><b>${esc(money(save, cheapest.currency, 2))}/${vu}</b> under the ${priced}-station average · ≈ <b>${esc(money(save * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}</span>` : ''}
+        ${aa ? `<span><b>${esc(diffText(cheapest.price - aa.value, cheapest.currency))}</b> the ${esc(aa.area)} average of ${esc(money(aa.value, aa.currency, 3))}/${vu} (${state.demo ? 'sample' : 'EIA'}, week of ${esc(aa.week)})${cheapest.price < aa.value ? ` · ≈ <b>${esc(money((aa.value - cheapest.price) * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}` : ''}</span>` : ''}
+        ${priced > 2 && save > 0.0005 ? `<span><b>${esc(money(save, cheapest.currency, 2))}/${vu}</b> under the ${priced}-station average · ≈ <b>${esc(money(save * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}</span>` : ''}
         ${bestValue && bestValue !== cheapest ? `<span>Best value after driving costs: <b>${esc(bestValue.s.name)}</b>, ${esc(formatDistance(bestValue.km, u))}</span>` : ''}
       </span></button>`;
   }
@@ -156,6 +179,9 @@ import { DEMO_PLACE, demoStations } from './demo.js';
     const cov = coverageFor(c, state.settings);
     if (cov === 'needs-key') return 'Add a free Tankerkönig API key in Settings for live German prices, or tap a station to enter the price you see.';
     if (cov === 'live') return 'The live feed has no price for this grade here. Tap a station to add one.';
+    if (c === 'us' && !state.settings.eiaKey)
+      return 'US stations don’t publish prices openly. Tap “Add price” on a station to save the price you see; it then ranks here. For your area’s weekly average price, add a free EIA API key in Settings.';
+    if (c === 'us') return 'US stations don’t publish prices openly. Tap “Add price” on a station to save the price you see; it then ranks here.';
     return 'There is no free live price feed for this area. Tap “Add price” on a station to save the price you see; it then ranks here.';
   }
 
@@ -165,13 +191,15 @@ import { DEMO_PLACE, demoStations } from './demo.js';
     if (msg != null) return (el.textContent = msg);
     if (!state.place) return (el.textContent = '');
     if (state.demo) return (el.innerHTML = '<b>Sample data.</b> Stations and prices are made up, to show how the app works.');
-    const src = state.providers.length ? `Prices: ${state.providers.join(', ')}` : 'Prices: your reports';
+    let src = state.providers.length ? `Prices: ${state.providers.join(', ')}` : 'Prices: your reports';
+    if (Object.keys(state.averages).length) src += ' · Averages: U.S. EIA';
     el.textContent = `${state.rows.length} stations near ${state.place.label} · ${src} · Stations © OpenStreetMap`;
   }
 
   function renderList() {
     const u = units();
     const cheapestId = state.stats?.cheapest?.s.id;
+    const aa = areaAvg();
     $('#list').innerHTML = state.rows
       .map((r, i) => {
         const { s, p } = r;
@@ -190,7 +218,7 @@ import { DEMO_PLACE, demoStations } from './demo.js';
               <span class="name">${esc(s.name)}${tags}</span>
               ${s.address ? `<span class="addr">${esc(s.address)}</span>` : ''}
               <span class="dist"><b>${esc(formatDistance(r.km, u))}</b> ${esc(r.dir)} · ≈ ${esc(formatMinutes(r.drive.minutes))} drive</span>
-              ${src ? `<span class="src">${esc(src)}</span>` : ''}
+              ${src ? `<span class="src">${esc(src)}${aa && r.price != null ? ` · <span class="${r.price < aa.value - 0.004 ? 'below' : 'above'}">${esc(diffText(r.price - aa.value, r.currency))} avg</span>` : ''}</span>` : ''}
             </span>
           </button>
           <div class="card-actions">
@@ -301,18 +329,30 @@ import { DEMO_PLACE, demoStations } from './demo.js';
     map?.setView([place.lat, place.lon], 13);
 
     try {
+      state.averages = {};
       if (demo) {
         state.stations = demoStations(place, state.settings.radiusKm);
         state.providers = [];
+        state.averages = DEMO_AVERAGES();
       } else {
         const needsPlace = !place.country;
         const [osm, rev] = await Promise.all([
           fetchStations(place, state.settings.radiusKm),
           needsPlace ? reversePlace(place) : null,
         ]);
-        if (rev) Object.assign(place, { label: place.label || rev.label, country: rev.country });
+        if (rev) Object.assign(place, { label: place.label || rev.label, country: rev.country, region: rev.region });
         renderStatus('Checking prices…');
-        const pr = await fetchPrices(place, state.settings.radiusKm, place.country, state.settings);
+        const wantAvg = place.country === 'us' && state.settings.eiaKey;
+        const [pr, avg] = await Promise.all([
+          fetchPrices(place, state.settings.radiusKm, place.country, state.settings),
+          wantAvg
+            ? fetchAverages(place, place.region, state.settings.eiaKey).catch((e) => {
+                toast(`Area averages unavailable: ${e.message}`);
+                return {};
+              })
+            : {},
+        ]);
+        state.averages = avg;
         state.stations = mergeStations(osm, pr.stations);
         state.providers = pr.providers;
         if (pr.errors.length) toast(`Price feed unavailable: ${pr.errors[0]}`);
@@ -379,6 +419,7 @@ import { DEMO_PLACE, demoStations } from './demo.js';
     f.fill.value = u === 'us' ? state.settings.fillUs : state.settings.fillMetric;
     f.eff.value = u === 'us' ? state.settings.mpg : state.settings.l100;
     f.tankerkoenigKey.value = state.settings.tankerkoenigKey;
+    f.eiaKey.value = state.settings.eiaKey;
     f.querySelector('[data-vol]').textContent = u === 'us' ? 'gal' : 'L';
     f.querySelector('[data-eff]').textContent = u === 'us' ? 'mpg' : 'L/100 km';
     $('#settings').showModal();
@@ -467,10 +508,10 @@ import { DEMO_PLACE, demoStations } from './demo.js';
     const f = e.target;
     const u = f.units.value === 'auto' ? units() : f.units.value;
     const num = (v, d) => (Number.isFinite(+v) && +v > 0 ? +v : d);
-    const patch = { units: f.units.value, tankerkoenigKey: f.tankerkoenigKey.value.trim() };
+    const patch = { units: f.units.value, tankerkoenigKey: f.tankerkoenigKey.value.trim(), eiaKey: f.eiaKey.value.trim() };
     if (u === 'us') Object.assign(patch, { fillUs: num(f.fill.value, 12), mpg: num(f.eff.value, 28) });
     else Object.assign(patch, { fillMetric: num(f.fill.value, 45), l100: num(f.eff.value, 8.5) });
-    const keyChanged = patch.tankerkoenigKey !== state.settings.tankerkoenigKey;
+    const keyChanged = patch.tankerkoenigKey !== state.settings.tankerkoenigKey || patch.eiaKey !== state.settings.eiaKey;
     $('#settings').close();
     update(patch, keyChanged);
   });

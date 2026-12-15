@@ -18,9 +18,12 @@ Station-level fuel prices are published as free open data in only a few countrie
 | --- | --- | --- |
 | France | prix-carburants (government open data) | none |
 | Germany | Tankerkönig / MTS-K | free API key, paste it in Settings |
-| Everywhere else, incl. the US | prices you report in the app | none |
+| US | your state's or metro area's weekly average, from the U.S. Energy Information Administration (EIA) | free API key, paste it in Settings |
+| Everywhere, incl. the US | prices you report in the app | none |
 
-The US has no free public station-price feed (the big price apps keep theirs private), so in the US the app shows every station with distance and drive time, and ranks by the prices you add. Reports are saved in your browser only. Sharing them between users would need a small backend, which is the natural next step.
+The US has no free public station-price feed (the big price apps keep theirs private), so in the US the app shows every station with distance and drive time, and ranks by the prices you add. With an EIA key ([register here](https://www.eia.gov/opendata/register.php)) it also shows the weekly average for your area, used as a baseline: the summary shows what a fill-up costs at the average, and each price you add is marked as so many cents below or above it. EIA uses the most specific series it has: 10 metro areas (e.g. Chicago, Houston, Los Angeles), 9 states (CA, CO, FL, MA, MN, NY, OH, TX, WA), then the regional (PADD) average, then the US average.
+
+Reports are saved in your browser only. Sharing them between users would need a small backend, which is the natural next step.
 
 **Try it without location**: press *Try with sample data*, or open `/#demo`. Sample stations and prices are made up and labelled as such.
 
@@ -61,6 +64,7 @@ Unit tests cover the distance maths, unit conversion, trip cost, station parsing
 | `js/geo.js` | Distance, direction, drive time, units |
 | `js/stations.js` | OpenStreetMap stations (Overpass) and place search (Nominatim) |
 | `js/prices.js` | Price providers, matching prices to stations, your reports |
+| `js/averages.js` | US weekly area averages (EIA) |
 | `js/store.js` | Settings and reports in localStorage |
 | `js/demo.js` | Sample data |
 | `sw.js`, `manifest.webmanifest` | Offline shell and install |
