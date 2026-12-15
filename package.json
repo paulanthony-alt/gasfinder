@@ -1,0 +1,11 @@
+{
+  "name": "gasfinder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Find the cheapest gas stations near you and how far away they are.",
+  "type": "module",
+  "scripts": {
+    "start": "npx --yes serve -l 8080 .",
+    "test": "node --test"
+  }
+}

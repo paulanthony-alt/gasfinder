@@ -1,0 +1,489 @@
+import {
+  haversineKm, compass, estimateDrive, formatDistance, formatMinutes,
+  convertPrice, tripCost, timeAgo, KM_PER_MI,
+} from './geo.js';
+import {
+  GRADES, SORTS, loadSettings, saveSettings, loadReports, saveReport, clearReport, localeUnits,
+} from './store.js';
+import { fetchStations, searchPlace, reversePlace } from './stations.js';
+import { fetchPrices, mergeStations, applyReports, coverageFor, SOURCE_LABEL } from './prices.js';
+import { DEMO_PLACE, demoStations } from './demo.js';
+
+{
+  const $ = (s) => document.querySelector(s);
+  const esc = (v) =>
+    String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  const EURO = ['at', 'be', 'cy', 'de', 'ee', 'es', 'fi', 'fr', 'gr', 'hr', 'ie', 'it', 'lt', 'lu', 'lv', 'mt', 'nl', 'pt', 'si', 'sk'];
+  const CURRENCY = { us: 'USD', ca: 'CAD', gb: 'GBP', au: 'AUD', nz: 'NZD', mx: 'MXN', ch: 'CHF', se: 'SEK', no: 'NOK', dk: 'DKK', pl: 'PLN', cz: 'CZK', in: 'INR', jp: 'JPY', za: 'ZAR', br: 'BRL' };
+
+  const state = {
+    settings: loadSettings(),
+    reports: loadReports(),
+    place: null, // { lat, lon, label, country }
+    stations: [], // merged raw stations
+    rows: [], // derived + sorted for display
+    demo: false,
+    loading: false,
+    selected: null,
+    providers: [],
+  };
+
+  // ---------- units & formatting ----------
+  const units = () => {
+    const u = state.settings.units;
+    if (u !== 'auto') return u;
+    if (state.place?.country) return state.place.country === 'us' ? 'us' : 'metric';
+    return localeUnits();
+  };
+  const volUnit = () => (units() === 'us' ? 'gal' : 'L');
+  const currencyFor = (country) =>
+    CURRENCY[country] || (EURO.includes(country) ? 'EUR' : units() === 'us' ? 'USD' : 'EUR');
+
+  const fmtCache = {};
+  const nf = (currency, digits) =>
+    (fmtCache[currency + digits] ??= new Intl.NumberFormat(undefined, {
+      style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits,
+    }));
+  const money = (v, currency, digits = 2) => nf(currency, digits).format(v);
+
+  /** Split a unit price into parts for the price-sign look: $ 3.19 9 */
+  function priceParts(v, currency) {
+    const parts = nf(currency, 3).formatToParts(v);
+    const sym = parts.find((p) => p.type === 'currency')?.value || '';
+    const symFirst = parts.findIndex((p) => p.type === 'currency') < parts.findIndex((p) => p.type === 'integer');
+    const num = parts.filter((p) => !['currency', 'literal'].includes(p.type)).map((p) => p.value).join('');
+    return { sym, symFirst, main: num.slice(0, -1), tenth: num.slice(-1) };
+  }
+
+  // ---------- derived rows ----------
+  function derive() {
+    const { grade, sort } = state.settings;
+    const here = state.place;
+    const vu = volUnit();
+    const fill = units() === 'us' ? state.settings.fillUs : state.settings.fillMetric;
+    const kmPerUnit = units() === 'us' ? state.settings.mpg * KM_PER_MI : 100 / state.settings.l100;
+
+    let rows = applyReports(state.stations, state.reports)
+      .filter((s) => !(grade === 'diesel' && s.diesel === false))
+      .map((s) => {
+        const km = haversineKm(here, s);
+        const drive = estimateDrive(km);
+        const p = s.prices[grade];
+        const price = p ? convertPrice(p.value, p.unit, vu) : null;
+        const cost = price != null ? tripCost({ price, fill, roadKm: drive.roadKm, kmPerUnit }) : null;
+        return { s, km, drive, dir: compass(here, s), p, price, currency: p?.currency, cost };
+      })
+      .filter((r) => r.km <= state.settings.radiusKm * 1.05);
+
+    const priced = rows.filter((r) => r.price != null);
+    const unpriced = rows.filter((r) => r.price == null).sort((a, b) => a.km - b.km);
+    const by = {
+      price: (a, b) => a.price - b.price || a.km - b.km,
+      distance: (a, b) => a.km - b.km,
+      value: (a, b) => a.cost.total - b.cost.total,
+    }[sort];
+    rows = sort === 'distance' ? [...rows].sort(by) : [...priced.sort(by), ...unpriced];
+
+    const cheapest = priced.length ? priced.reduce((m, r) => (r.price < m.price ? r : m)) : null;
+    const avg = priced.length ? priced.reduce((t, r) => t + r.price, 0) / priced.length : null;
+    const bestValue = priced.length ? priced.reduce((m, r) => (r.cost.total < m.cost.total ? r : m)) : null;
+    const nearest = rows.length ? rows.reduce((m, r) => (r.km < m.km ? r : m)) : null;
+    state.rows = rows;
+    state.stats = { cheapest, avg, bestValue, nearest, priced: priced.length, fill };
+  }
+
+  // ---------- rendering ----------
+  function renderControls() {
+    const seg = (items, cur, name) =>
+      items
+        .map(
+          (i) =>
+            `<button type="button" role="radio" data-${name}="${i.id}" aria-checked="${i.id === cur}">${esc(i.label)}</button>`,
+        )
+        .join('');
+    $('#grades').innerHTML = seg(GRADES, state.settings.grade, 'grade');
+    $('#sorts').innerHTML = seg(SORTS, state.settings.sort, 'sort');
+
+    const opts = units() === 'us' ? [2, 5, 10, 15, 25].map((m) => [m * KM_PER_MI, `${m} mi`]) : [3, 5, 10, 15, 25, 40].map((k) => [k, `${k} km`]);
+    const cur = opts.reduce((m, o) => (Math.abs(o[0] - state.settings.radiusKm) < Math.abs(m[0] - state.settings.radiusKm) ? o : m));
+    state.settings.radiusKm = cur[0]; // snap to an option, so the label matches the filter
+    $('#radius').innerHTML = opts
+      .map(([km, label]) => `<option value="${km}" ${km === cur[0] ? 'selected' : ''}>Within ${label}</option>`)
+      .join('');
+  }
+
+  function priceSign(r, size = '') {
+    if (r.price == null) return `<div class="sign empty ${size}"><span class="na">No price</span></div>`;
+    const { sym, symFirst, main, tenth } = priceParts(r.price, r.currency);
+    return `<div class="sign ${size}" aria-label="${esc(money(r.price, r.currency, 3))} per ${volUnit() === 'gal' ? 'gallon' : 'litre'}">
+      ${symFirst ? `<span class="cur">${esc(sym)}</span>` : ''}<span class="num">${esc(main)}</span><sup>${esc(tenth)}</sup>${symFirst ? '' : `<span class="cur after">${esc(sym)}</span>`}
+      <span class="per">/${volUnit()}</span></div>`;
+  }
+
+  function renderSummary() {
+    const el = $('#summary');
+    if (!state.place || state.loading) return (el.innerHTML = '');
+    const { cheapest, avg, bestValue, priced, fill } = state.stats;
+    const u = units();
+    const gradeLabel = GRADES.find((g) => g.id === state.settings.grade).label.toLowerCase();
+    const radius = $('#radius').selectedOptions[0]?.textContent.replace('Within ', '') || formatDistance(state.settings.radiusKm, u);
+    if (!state.rows.length) {
+      el.innerHTML = `<div class="hero quiet"><p class="lead">No stations within ${esc(radius)} of ${esc(state.place.label)}.</p><p>Try a wider radius.</p></div>`;
+      return;
+    }
+    if (!cheapest) {
+      el.innerHTML = `<div class="hero quiet">
+        <p class="lead">${state.rows.length} stations within ${esc(radius)}, no ${esc(gradeLabel)} prices yet.</p>
+        <p>${esc(noPriceHint())}</p></div>`;
+      return;
+    }
+    const save = avg - cheapest.price;
+    const vu = volUnit();
+    el.innerHTML = `<button type="button" class="hero" data-select="${esc(cheapest.s.id)}">
+      <span class="kicker">Cheapest ${esc(gradeLabel)} within ${esc(radius)}</span>
+      <span class="hero-main">${priceSign(cheapest, 'big')}
+        <span class="hero-txt"><strong>${esc(cheapest.s.name)}</strong>
+        <span>${esc(formatDistance(cheapest.km, u))} ${esc(cheapest.dir)} · ≈ ${esc(formatMinutes(cheapest.drive.minutes))} drive</span></span></span>
+      <span class="facts">
+        ${priced > 1 && save > 0.0005 ? `<span><b>${esc(money(save, cheapest.currency, 2))}/${vu}</b> under the ${priced}-station average · ≈ <b>${esc(money(save * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}</span>` : ''}
+        ${bestValue && bestValue !== cheapest ? `<span>Best value after driving costs: <b>${esc(bestValue.s.name)}</b>, ${esc(formatDistance(bestValue.km, u))}</span>` : ''}
+      </span></button>`;
+  }
+
+  function noPriceHint() {
+    const c = state.place?.country;
+    const cov = coverageFor(c, state.settings);
+    if (cov === 'needs-key') return 'Add a free Tankerkönig API key in Settings for live German prices, or tap a station to enter the price you see.';
+    if (cov === 'live') return 'The live feed has no price for this grade here. Tap a station to add one.';
+    return 'There is no free live price feed for this area. Tap “Add price” on a station to save the price you see; it then ranks here.';
+  }
+
+  function renderStatus(msg, kind = '') {
+    const el = $('#status');
+    el.className = `status ${kind}`;
+    if (msg != null) return (el.textContent = msg);
+    if (!state.place) return (el.textContent = '');
+    if (state.demo) return (el.innerHTML = '<b>Sample data.</b> Stations and prices are made up, to show how the app works.');
+    const src = state.providers.length ? `Prices: ${state.providers.join(', ')}` : 'Prices: your reports';
+    el.textContent = `${state.rows.length} stations near ${state.place.label} · ${src} · Stations © OpenStreetMap`;
+  }
+
+  function renderList() {
+    const u = units();
+    const cheapestId = state.stats?.cheapest?.s.id;
+    $('#list').innerHTML = state.rows
+      .map((r, i) => {
+        const { s, p } = r;
+        const src = p ? `${SOURCE_LABEL[p.source] || p.source}${p.at ? ` · ${timeAgo(p.at)}` : ''}` : '';
+        const dest = `${s.lat.toFixed(6)},${s.lon.toFixed(6)}`;
+        const tags = [
+          s.id === cheapestId ? '<span class="tag hot">Cheapest</span>' : '',
+          s.open === false ? '<span class="tag">Closed now</span>' : '',
+          s.hours === '24/7' ? '<span class="tag">24 h</span>' : '',
+        ].join('');
+        return `<li class="card ${s.id === state.selected ? 'sel' : ''}" data-id="${esc(s.id)}">
+          <button type="button" class="card-main" data-select="${esc(s.id)}">
+            <span class="rank">${r.price != null || state.settings.sort === 'distance' ? i + 1 : ''}</span>
+            ${priceSign(r)}
+            <span class="info">
+              <span class="name">${esc(s.name)}${tags}</span>
+              ${s.address ? `<span class="addr">${esc(s.address)}</span>` : ''}
+              <span class="dist"><b>${esc(formatDistance(r.km, u))}</b> ${esc(r.dir)} · ≈ ${esc(formatMinutes(r.drive.minutes))} drive</span>
+              ${src ? `<span class="src">${esc(src)}</span>` : ''}
+            </span>
+          </button>
+          <div class="card-actions">
+            <a class="btn small" href="https://www.google.com/maps/dir/?api=1&destination=${dest}" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-route"/></svg>Directions</a>
+            <button type="button" class="btn small" data-report="${esc(s.id)}">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edit"/></svg>${p ? 'Update price' : 'Add price'}</button>
+          </div>
+        </li>`;
+      })
+      .join('');
+  }
+
+  function renderSkeleton() {
+    $('#list').innerHTML = Array.from({ length: 5 }, () => '<li class="card skel" aria-hidden="true"><span></span><span></span></li>').join('');
+  }
+
+  function render() {
+    document.body.classList.toggle('has-place', !!state.place);
+    renderControls();
+    if (state.place && !state.loading) derive();
+    renderSummary();
+    if (!state.loading) {
+      renderList();
+      renderStatus();
+      renderMap();
+    }
+  }
+
+  // ---------- map ----------
+  let map = null;
+  let markers = new Map();
+  let meMarker = null;
+  let radiusCircle = null;
+
+  function ensureMap() {
+    if (map || !window.L) return map;
+    map = L.map('map', { zoomControl: false, attributionControl: true }).setView([39.5, -98.35], 4);
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }).addTo(map);
+    return map;
+  }
+
+  function renderMap() {
+    if (!ensureMap() || !state.place) return;
+    markers.forEach((m) => m.remove());
+    markers = new Map();
+    const { lat, lon } = state.place;
+    meMarker?.remove();
+    radiusCircle?.remove();
+    meMarker = L.marker([lat, lon], {
+      icon: L.divIcon({ className: 'me', html: '<span></span>', iconSize: [22, 22] }),
+      keyboard: false, interactive: false, zIndexOffset: 1000,
+    }).addTo(map);
+    radiusCircle = L.circle([lat, lon], { radius: state.settings.radiusKm * 1000, className: 'radius-ring', interactive: false }).addTo(map);
+
+    const cheapestId = state.stats?.cheapest?.s.id;
+    for (const r of state.rows) {
+      const cls = ['pin', r.price == null ? 'none' : '', r.s.id === cheapestId ? 'hot' : '', r.s.id === state.selected ? 'sel' : ''].join(' ');
+      const label = r.price == null ? '·' : esc(money(r.price, r.currency, r.price < 10 ? 2 : 0));
+      const m = L.marker([r.s.lat, r.s.lon], {
+        icon: L.divIcon({ className: '', html: `<span class="${cls}">${label}</span>`, iconSize: null }),
+        title: r.s.name,
+        riseOnHover: true,
+        zIndexOffset: r.s.id === cheapestId ? 500 : r.price == null ? -100 : 0,
+      }).addTo(map);
+      m.on('click', () => select(r.s.id, { scroll: true }));
+      markers.set(r.s.id, m);
+    }
+    $('#recenter').hidden = false;
+  }
+
+  function fitMap() {
+    if (!map || !state.place) return;
+    map.invalidateSize();
+    const pts = [[state.place.lat, state.place.lon], ...state.rows.slice(0, 12).map((r) => [r.s.lat, r.s.lon])];
+    if (pts.length > 1) map.fitBounds(pts, { padding: [36, 36], maxZoom: 15 });
+    else map.setView(pts[0], 13);
+  }
+
+  function select(id, { scroll = false, fly = true } = {}) {
+    state.selected = id;
+    document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
+    document.querySelectorAll('.pin.sel').forEach((p) => p.classList.remove('sel'));
+    const m = markers.get(id);
+    if (m) {
+      m.getElement()?.querySelector('.pin')?.classList.add('sel');
+      m.setZIndexOffset(2000);
+      if (fly) map.flyTo(m.getLatLng(), Math.max(map.getZoom(), 14), { duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 0.6 });
+    }
+    if (scroll) document.querySelector(`.card[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  // ---------- loading ----------
+  async function load(place, { demo = false } = {}) {
+    state.demo = demo;
+    state.place = place;
+    state.loading = true;
+    state.selected = null;
+    $('#welcome').hidden = true;
+    renderSkeleton();
+    renderStatus('Finding gas stations…');
+    render();
+    ensureMap()?.invalidateSize();
+    map?.setView([place.lat, place.lon], 13);
+
+    try {
+      if (demo) {
+        state.stations = demoStations(place, state.settings.radiusKm);
+        state.providers = [];
+      } else {
+        const needsPlace = !place.country;
+        const [osm, rev] = await Promise.all([
+          fetchStations(place, state.settings.radiusKm),
+          needsPlace ? reversePlace(place) : null,
+        ]);
+        if (rev) Object.assign(place, { label: place.label || rev.label, country: rev.country });
+        renderStatus('Checking prices…');
+        const pr = await fetchPrices(place, state.settings.radiusKm, place.country, state.settings);
+        state.stations = mergeStations(osm, pr.stations);
+        state.providers = pr.providers;
+        if (pr.errors.length) toast(`Price feed unavailable: ${pr.errors[0]}`);
+      }
+      state.loading = false;
+      render();
+      fitMap();
+    } catch (e) {
+      state.loading = false;
+      state.stations = [];
+      render();
+      renderStatus(e.message || 'Something went wrong loading stations.', 'err');
+    }
+  }
+
+  function locate() {
+    if (!navigator.geolocation) return renderStatus('This browser cannot share location. Type a city or ZIP instead.', 'err');
+    $('#welcome').hidden = true;
+    document.body.classList.add('has-place');
+    renderSkeleton();
+    renderStatus('Getting your location…');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => load({ lat: pos.coords.latitude, lon: pos.coords.longitude, label: '', country: '' }),
+      (err) => {
+        const msg =
+          err.code === err.PERMISSION_DENIED
+            ? 'Location is blocked for this site. Allow it in your browser, or type a city or ZIP above.'
+            : 'Couldn’t get your location. Type a city or ZIP above instead.';
+        $('#list').innerHTML = '';
+        if (!state.place) {
+          document.body.classList.remove('has-place');
+          $('#welcome').hidden = false;
+        }
+        renderStatus(msg, 'err');
+        $('#q').focus();
+      },
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 5 * 60 * 1000 },
+    );
+  }
+
+  // ---------- dialogs ----------
+  let reportTarget = null;
+  function openReport(id) {
+    const r = state.rows.find((x) => x.s.id === id);
+    if (!r) return;
+    reportTarget = r;
+    const grade = GRADES.find((g) => g.id === state.settings.grade);
+    const currency = r.currency || (state.demo ? 'USD' : currencyFor(state.place.country));
+    $('#report-station').textContent = `${r.s.name}${r.s.address ? ' · ' + r.s.address : ''}`;
+    $('#report-grade-label').textContent = `${grade.label} price`;
+    $('#report-currency').textContent = priceParts(1, currency).sym;
+    $('#report-unit').textContent = `/${volUnit()}`;
+    $('#report-value').value = r.price != null ? r.price.toFixed(3) : '';
+    $('#report-clear').hidden = !state.reports[id]?.[state.settings.grade];
+    $('#report').dataset.currency = currency;
+    $('#report').showModal();
+    $('#report-value').select();
+  }
+
+  function openSettings() {
+    const f = $('#settings-form');
+    const u = units();
+    f.units.value = state.settings.units;
+    f.fill.value = u === 'us' ? state.settings.fillUs : state.settings.fillMetric;
+    f.eff.value = u === 'us' ? state.settings.mpg : state.settings.l100;
+    f.tankerkoenigKey.value = state.settings.tankerkoenigKey;
+    f.querySelector('[data-vol]').textContent = u === 'us' ? 'gal' : 'L';
+    f.querySelector('[data-eff]').textContent = u === 'us' ? 'mpg' : 'L/100 km';
+    $('#settings').showModal();
+  }
+
+  let toastTimer;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('on'), 4000);
+  }
+
+  // ---------- events ----------
+  const update = (patch, reload = false) => {
+    Object.assign(state.settings, patch);
+    saveSettings(state.settings);
+    if (reload && state.place) load(state.place, { demo: state.demo });
+    else render();
+  };
+
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-grade],[data-sort],[data-select],[data-report],[data-close]');
+    if (!t) return;
+    if (t.dataset.grade) update({ grade: t.dataset.grade });
+    else if (t.dataset.sort) update({ sort: t.dataset.sort });
+    else if (t.dataset.select) select(t.dataset.select);
+    else if (t.dataset.report) openReport(t.dataset.report);
+    else if (t.hasAttribute('data-close')) t.closest('dialog').close();
+  });
+
+  // Arrow keys move between options in the segmented controls.
+  document.addEventListener('keydown', (e) => {
+    const b = e.target.closest('.seg [role=radio]');
+    if (!b || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    const sib = e.key === 'ArrowRight' ? b.nextElementSibling : b.previousElementSibling;
+    if (sib) {
+      sib.click();
+      const sel = sib.dataset.grade ? `[data-grade="${sib.dataset.grade}"]` : `[data-sort="${sib.dataset.sort}"]`;
+      document.querySelector(sel)?.focus();
+    }
+  });
+
+  $('#radius').addEventListener('change', (e) => update({ radiusKm: +e.target.value }, true));
+  $('#locate').addEventListener('click', locate);
+  $('#start').addEventListener('click', locate);
+  $('#demo').addEventListener('click', () => load({ ...DEMO_PLACE }, { demo: true }));
+  $('#recenter').addEventListener('click', fitMap);
+  $('#open-settings').addEventListener('click', openSettings);
+
+  $('#search').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const q = $('#q').value.trim();
+    if (!q) return locate();
+    $('#q').blur();
+    renderStatus(`Looking up “${q}”…`);
+    try {
+      load(await searchPlace(q));
+    } catch (err) {
+      renderStatus(err.message, 'err');
+    }
+  });
+
+  $('#report-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const value = parseFloat($('#report-value').value);
+    if (!reportTarget || !(value > 0)) return;
+    state.reports = saveReport(reportTarget.s.id, state.settings.grade, {
+      value, unit: volUnit(), currency: $('#report').dataset.currency, at: Date.now(),
+    });
+    $('#report').close();
+    render();
+    select(reportTarget.s.id, { scroll: true, fly: false });
+    toast('Price saved');
+  });
+  $('#report-clear').addEventListener('click', () => {
+    state.reports = clearReport(reportTarget.s.id, state.settings.grade);
+    $('#report').close();
+    render();
+    toast('Your price was removed');
+  });
+
+  $('#settings-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const u = f.units.value === 'auto' ? units() : f.units.value;
+    const num = (v, d) => (Number.isFinite(+v) && +v > 0 ? +v : d);
+    const patch = { units: f.units.value, tankerkoenigKey: f.tankerkoenigKey.value.trim() };
+    if (u === 'us') Object.assign(patch, { fillUs: num(f.fill.value, 12), mpg: num(f.eff.value, 28) });
+    else Object.assign(patch, { fillMetric: num(f.fill.value, 45), l100: num(f.eff.value, 8.5) });
+    const keyChanged = patch.tankerkoenigKey !== state.settings.tankerkoenigKey;
+    $('#settings').close();
+    update(patch, keyChanged);
+  });
+
+  // ---------- start ----------
+  render();
+  ensureMap();
+  if (location.hash === '#demo') load({ ...DEMO_PLACE }, { demo: true });
+  else
+    navigator.permissions
+      ?.query({ name: 'geolocation' })
+      .then((p) => p.state === 'granted' && locate())
+      .catch(() => {});
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}

@@ -1,0 +1,11 @@
+{
+  "name": "Gasfinder",
+  "short_name": "Gasfinder",
+  "description": "Find the cheapest gas stations near you and see how far away they are.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffd21f",
+  "theme_color": "#ffd21f",
+  "icons": [{ "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
