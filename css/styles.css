@@ -233,6 +233,8 @@ body.has-place .welcome { display: none; }
   min-height: 46px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line);
   background: var(--bg); font-size: 16px; font-weight: 500;
 }
+.check { display: flex; align-items: center; gap: 12px; min-height: 44px; font-weight: 600; font-size: 15px; cursor: pointer; }
+.check input { width: 22px; height: 22px; accent-color: var(--ink); flex: none; }
 .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .money { display: flex; align-items: center; gap: 8px; font: 700 34px/1 var(--head); }
 .money input { flex: 1; min-height: 60px; font: 700 34px/1 var(--head); font-variant-numeric: tabular-nums; }

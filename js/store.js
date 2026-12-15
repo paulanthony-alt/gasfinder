@@ -49,6 +49,7 @@ export const DEFAULTS = {
   l100: 8.5,
   tankerkoenigKey: '',
   eiaKey: '',
+  share: true, // share my reports, when shared prices are set up
 };
 
 export function loadSettings() {

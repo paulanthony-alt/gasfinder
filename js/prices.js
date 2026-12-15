@@ -92,6 +92,7 @@ export const SOURCE_LABEL = {
   fr: 'Gov. open data',
   de: 'Tankerkönig',
   you: 'Your report',
+  shared: 'Shared report',
   demo: 'Sample',
 };
 
@@ -163,4 +164,32 @@ export function coverageFor(country, settings) {
   if (country === 'fr') return 'live';
   if (country === 'de') return settings.tankerkoenigKey ? 'live' : 'needs-key';
   return 'reports';
+}
+
+/**
+ * Overlay shared community reports. Matched by station id, else by position;
+ * a shared price replaces another only when it is newer.
+ */
+export function applyShared(stations, shared) {
+  const out = stations.map((s) => ({ ...s, prices: { ...s.prices } }));
+  const extra = [];
+  for (const ss of shared) {
+    let s = out.find((x) => x.id === ss.id || x.aliases?.includes(ss.id));
+    if (!s) {
+      let bestKm = MATCH_KM;
+      for (const x of out) {
+        const d = haversineKm(x, ss);
+        if (d < bestKm) [s, bestKm] = [x, d];
+      }
+    }
+    if (!s) {
+      extra.push({ brand: '', hours: '', ...ss });
+      continue;
+    }
+    for (const [grade, p] of Object.entries(ss.prices)) {
+      const cur = s.prices[grade];
+      if (!cur || !cur.at || p.at > cur.at) s.prices[grade] = p;
+    }
+  }
+  return [...out, ...extra];
 }

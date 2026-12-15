@@ -6,7 +6,8 @@ import {
   GRADES, SORTS, loadSettings, saveSettings, loadReports, saveReport, clearReport, localeUnits,
 } from './store.js';
 import { fetchStations, searchPlace, reversePlace } from './stations.js';
-import { fetchPrices, mergeStations, applyReports, coverageFor, SOURCE_LABEL } from './prices.js';
+import { fetchPrices, mergeStations, applyReports, applyShared, coverageFor, SOURCE_LABEL } from './prices.js';
+import { fetchShared, shareReport, sharedEnabled } from './shared.js';
 import { DEMO_PLACE, demoStations, DEMO_AVERAGES } from './demo.js';
 import { fetchAverages } from './averages.js';
 
@@ -29,7 +30,9 @@ import { fetchAverages } from './averages.js';
     selected: null,
     providers: [],
     averages: {}, // EIA weekly area averages, $/gal, by grade
+    sharedOn: false, // shared reports loaded for this place
   };
+  const sharing = () => sharedEnabled() && !state.demo && state.settings.share !== false;
 
   // ---------- units & formatting ----------
   const units = () => {
@@ -179,6 +182,8 @@ import { fetchAverages } from './averages.js';
     const cov = coverageFor(c, state.settings);
     if (cov === 'needs-key') return 'Add a free Tankerkönig API key in Settings for live German prices, or tap a station to enter the price you see.';
     if (cov === 'live') return 'The live feed has no price for this grade here. Tap a station to add one.';
+    if (state.sharedOn)
+      return 'Nobody has shared a price here in the last 7 days. Tap “Add price” on a station to share the price you see with everyone using Gasfinder.';
     if (c === 'us' && !state.settings.eiaKey)
       return 'US stations don’t publish prices openly. Tap “Add price” on a station to save the price you see; it then ranks here. For your area’s weekly average price, add a free EIA API key in Settings.';
     if (c === 'us') return 'US stations don’t publish prices openly. Tap “Add price” on a station to save the price you see; it then ranks here.';
@@ -191,7 +196,8 @@ import { fetchAverages } from './averages.js';
     if (msg != null) return (el.textContent = msg);
     if (!state.place) return (el.textContent = '');
     if (state.demo) return (el.innerHTML = '<b>Sample data.</b> Stations and prices are made up, to show how the app works.');
-    let src = state.providers.length ? `Prices: ${state.providers.join(', ')}` : 'Prices: your reports';
+    const kinds = [...state.providers, state.sharedOn ? 'shared reports' : 'your reports'];
+    let src = `Prices: ${kinds.join(', ')}`;
     if (Object.keys(state.averages).length) src += ' · Averages: U.S. EIA';
     el.textContent = `${state.rows.length} stations near ${state.place.label} · ${src} · Stations © OpenStreetMap`;
   }
@@ -203,7 +209,9 @@ import { fetchAverages } from './averages.js';
     $('#list').innerHTML = state.rows
       .map((r, i) => {
         const { s, p } = r;
-        const src = p ? `${SOURCE_LABEL[p.source] || p.source}${p.at ? ` · ${timeAgo(p.at)}` : ''}` : '';
+        const src = p
+          ? `${SOURCE_LABEL[p.source] || p.source}${p.at ? ` · ${timeAgo(p.at)}` : ''}${p.count > 1 ? ` · ${p.count} reports today` : ''}`
+          : '';
         const dest = `${s.lat.toFixed(6)},${s.lon.toFixed(6)}`;
         const tags = [
           s.id === cheapestId ? '<span class="tag hot">Cheapest</span>' : '',
@@ -343,7 +351,7 @@ import { fetchAverages } from './averages.js';
         if (rev) Object.assign(place, { label: place.label || rev.label, country: rev.country, region: rev.region });
         renderStatus('Checking prices…');
         const wantAvg = place.country === 'us' && state.settings.eiaKey;
-        const [pr, avg] = await Promise.all([
+        const [pr, avg, shared] = await Promise.all([
           fetchPrices(place, state.settings.radiusKm, place.country, state.settings),
           wantAvg
             ? fetchAverages(place, place.region, state.settings.eiaKey).catch((e) => {
@@ -351,9 +359,16 @@ import { fetchAverages } from './averages.js';
                 return {};
               })
             : {},
+          sharedEnabled()
+            ? fetchShared(place, state.settings.radiusKm).catch((e) => {
+                toast(`Shared prices unavailable: ${e.message}`);
+                return null;
+              })
+            : null,
         ]);
         state.averages = avg;
-        state.stations = mergeStations(osm, pr.stations);
+        state.sharedOn = !!shared;
+        state.stations = applyShared(mergeStations(osm, pr.stations), shared || []);
         state.providers = pr.providers;
         if (pr.errors.length) toast(`Price feed unavailable: ${pr.errors[0]}`);
       }
@@ -408,6 +423,9 @@ import { fetchAverages } from './averages.js';
     $('#report-value').value = r.price != null ? r.price.toFixed(3) : '';
     $('#report-clear').hidden = !state.reports[id]?.[state.settings.grade];
     $('#report').dataset.currency = currency;
+    $('#report-note').textContent = sharing()
+      ? 'Shared with everyone using Gasfinder, with the station and the time. Nothing about you is shared. The newest report is shown, so to fix a mistake, save the right price.'
+      : 'Saved on this device and shown as “Your report”, with the time you entered it.';
     $('#report').showModal();
     $('#report-value').select();
   }
@@ -420,6 +438,8 @@ import { fetchAverages } from './averages.js';
     f.eff.value = u === 'us' ? state.settings.mpg : state.settings.l100;
     f.tankerkoenigKey.value = state.settings.tankerkoenigKey;
     f.eiaKey.value = state.settings.eiaKey;
+    f.share.checked = state.settings.share !== false;
+    $('#share-field').hidden = !sharedEnabled();
     f.querySelector('[data-vol]').textContent = u === 'us' ? 'gal' : 'L';
     f.querySelector('[data-eff]').textContent = u === 'us' ? 'mpg' : 'L/100 km';
     $('#settings').showModal();
@@ -493,8 +513,13 @@ import { fetchAverages } from './averages.js';
     });
     $('#report').close();
     render();
-    select(reportTarget.s.id, { scroll: true, fly: false });
-    toast('Price saved');
+    const target = reportTarget;
+    select(target.s.id, { scroll: true, fly: false });
+    if (!sharing()) return toast('Price saved');
+    toast('Price saved. Sharing…');
+    shareReport({ station: target.s, grade: state.settings.grade, value, unit: volUnit(), currency: $('#report').dataset.currency })
+      .then((r) => toast(r === 'queued' ? 'Saved. It will be shared when the connection is back.' : 'Price shared. Thanks!'))
+      .catch((err) => toast(`Saved on this device only: ${err.message}`));
   });
   $('#report-clear').addEventListener('click', () => {
     state.reports = clearReport(reportTarget.s.id, state.settings.grade);
@@ -508,7 +533,7 @@ import { fetchAverages } from './averages.js';
     const f = e.target;
     const u = f.units.value === 'auto' ? units() : f.units.value;
     const num = (v, d) => (Number.isFinite(+v) && +v > 0 ? +v : d);
-    const patch = { units: f.units.value, tankerkoenigKey: f.tankerkoenigKey.value.trim(), eiaKey: f.eiaKey.value.trim() };
+    const patch = { units: f.units.value, tankerkoenigKey: f.tankerkoenigKey.value.trim(), eiaKey: f.eiaKey.value.trim(), share: f.share.checked };
     if (u === 'us') Object.assign(patch, { fillUs: num(f.fill.value, 12), mpg: num(f.eff.value, 28) });
     else Object.assign(patch, { fillMetric: num(f.fill.value, 45), l100: num(f.eff.value, 8.5) });
     const keyChanged = patch.tankerkoenigKey !== state.settings.tankerkoenigKey || patch.eiaKey !== state.settings.eiaKey;

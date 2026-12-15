@@ -64,7 +64,7 @@
         </button>
         <button type="button" id="demo" class="btn">Try with sample data</button>
       </div>
-      <p class="fine">Your location stays in your browser. It is sent only to OpenStreetMap to look up nearby stations.</p>
+      <p class="fine">Your location is used only to look up nearby stations and prices. It is never stored or shared.</p>
     </div>
   </section>
 
@@ -88,9 +88,9 @@
         <span id="report-unit">/gal</span>
       </div>
     </label>
-    <p class="fine">Saved on this device and shown as “Your report”, with the time you entered it.</p>
+    <p class="fine" id="report-note">Saved on this device and shown as “Your report”, with the time you entered it.</p>
     <div class="actions">
-      <button type="button" class="btn link" id="report-clear">Remove my price</button>
+      <button type="button" class="btn link" id="report-clear">Remove from this device</button>
       <span class="grow"></span>
       <button type="button" class="btn" value="cancel" data-close>Cancel</button>
       <button type="submit" class="btn primary" value="save">Save price</button>
@@ -120,6 +120,10 @@
       </label>
     </div>
     <p class="fine">Used for “Best value”: the fill-up cost plus the fuel burned driving there and back.</p>
+    <label class="check" id="share-field">
+      <input name="share" type="checkbox">
+      <span>Share the prices I add with everyone using Gasfinder</span>
+    </label>
     <label class="field">
       <span>EIA API key (US, optional)</span>
       <input name="eiaKey" type="text" autocomplete="off" spellcheck="false" placeholder="40-character key from eia.gov">

@@ -122,3 +122,40 @@ test('EIA averages: most specific area, latest week', () => {
   assert.equal(a.diesel.area, 'US');
   assert.equal(a.premium, undefined);
 });
+
+import { applyShared } from '../js/prices.js';
+import { toStations, bbox } from '../js/shared.js';
+
+test('shared rows become stations with prices by grade', () => {
+  const st = toStations([
+    { station_id: 'osm:node/1', station_name: 'A', lat: 40, lon: -83, grade: 'regular', price: '3.199', unit: 'gal', currency: 'USD', reported_at: '2026-12-15T10:00:00Z', reports_24h: 3 },
+    { station_id: 'osm:node/1', station_name: 'A', lat: 40, lon: -83, grade: 'diesel', price: 3.7, unit: 'gal', currency: 'USD', reported_at: '2026-12-15T09:00:00Z', reports_24h: 1 },
+  ]);
+  assert.equal(st.length, 1);
+  assert.deepEqual(st[0].prices.regular, { value: 3.199, unit: 'gal', currency: 'USD', at: Date.parse('2026-12-15T10:00:00Z'), source: 'shared', count: 3 });
+  assert.equal(st[0].prices.diesel.value, 3.7);
+});
+
+test('bbox covers the radius', () => {
+  const b = bbox({ lat: 40, lon: -83 }, 10);
+  assert.ok(haversineKm({ lat: 40, lon: -83 }, { lat: b.max_lat, lon: -83 }) >= 9.99);
+  assert.ok(haversineKm({ lat: 40, lon: -83 }, { lat: 40, lon: b.max_lon }) >= 9.99);
+});
+
+test('shared prices apply by id, by position, or add a station; newer wins', () => {
+  const stations = [
+    { id: 'osm:node/1', lat: 40, lon: -83, prices: { regular: { value: 3, at: 500, source: 'fr' } } },
+    { id: 'osm:node/2', lat: 41, lon: -83, prices: {} },
+  ];
+  const out = applyShared(stations, [
+    { id: 'osm:node/1', lat: 40, lon: -83, prices: { regular: { value: 2.9, at: 400 }, diesel: { value: 3.5, at: 400 } } },
+    { id: 'osm:node/old', lat: 41.0003, lon: -83, prices: { regular: { value: 3.1, at: 1 } } },
+    { id: 'osm:node/far', lat: 45, lon: -83, prices: { regular: { value: 3.2, at: 1 } } },
+  ]);
+  assert.equal(out[0].prices.regular.value, 3, 'older shared price does not replace newer feed price');
+  assert.equal(out[0].prices.diesel.value, 3.5);
+  assert.equal(out[1].prices.regular.value, 3.1, 'matched by position');
+  assert.equal(out.length, 3);
+  assert.equal(out[2].id, 'osm:node/far');
+  assert.deepEqual(stations[1].prices, {}, 'input not mutated');
+});
