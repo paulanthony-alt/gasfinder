@@ -1,0 +1,26 @@
+name: Daily service check
+
+# Asks the database whether area averages and price alerts are up to date
+# (service_status() in supabase/schema.sql). A failed run means something
+# needs a look: GitHub emails the repository owner. Free for public repos.
+# Note: GitHub pauses scheduled workflows after 60 days without commits;
+# re-enable it from the Actions tab if that happens.
+
+on:
+  schedule:
+    - cron: '23 13 * * *' # every day, 13:23 UTC (morning in the US)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-status.mjs

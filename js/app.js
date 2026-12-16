@@ -9,7 +9,9 @@ import { fetchStations, searchPlace, reversePlace } from './stations.js';
 import { fetchPrices, mergeStations, applyReports, applyShared, applyEstimates, coverageFor, SOURCE_LABEL } from './prices.js';
 import { fetchShared, shareReport, sharedEnabled, eiaProxy, fetchEstimateInputs, fetchStationHistory } from './shared.js';
 import { DEMO_PLACE, demoStations, DEMO_AVERAGES } from './demo.js';
-import { fetchAverages, areasFor, averagesFromInputs, areaValueFn, stationEstimates, stationPatterns } from './averages.js';
+import { fetchAverages, areasFor, averagesFromInputs, areaValueFn, stationEstimates, stationPatterns, points as areaPoints } from './averages.js';
+import { trendGeometry, trendSummary } from './trend.js';
+import { alertsEnabled, pushSupport, savedAlert, saveAlert, removeAlert, checkAlert } from './alerts.js';
 import { estimatesReady, patternsReady, READY } from './estimate.js';
 import { parsePrice, checkPrices } from './entry.js';
 import { GOOGLE } from './config.js';
@@ -340,6 +342,197 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     return 'There is no free live price feed for this area. Tap “Add price” on a station to save the price you see; it then ranks here.';
   }
 
+  // ---------- trend ----------
+  /** The area average for the current grade over the last 6 months, to today's estimate. */
+  function renderTrend() {
+    const el = $('#trend');
+    const grade = state.settings.grade;
+    const a = state.averages[grade];
+    const vu = volUnit();
+    const c = (v) => (v == null ? null : convertPrice(v, 'gal', vu));
+    const since = Date.now() - 183 * 86400000;
+    const pts = a && state.inputs ? areaPoints(state.inputs, a.code, grade).filter(([t]) => t >= since).map(([t, v]) => [t, c(v)]) : [];
+    if (!state.place || state.loading || state.demo || pts.length < 4) {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    const today = a.low != null ? { t: Date.now(), value: c(a.value), low: c(a.low), high: c(a.high) } : null;
+    const sum = trendSummary(pts, today);
+    const gradeLabel = GRADES.find((g) => g.id === grade).label.toLowerCase();
+    const cents = (d) => (vu === 'gal' ? `${Math.round(Math.abs(d) * 100)}¢` : money(Math.abs(d), 'USD', 2));
+    const day = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const dir =
+      Math.abs(sum.change) < 0.005
+        ? `<b>About flat</b> over ${sum.weeks} weeks`
+        : `<b>${sum.change < 0 ? 'Down' : 'Up'} ${cents(sum.change)}</b> in ${sum.weeks} weeks`;
+    el.hidden = false;
+    const w = Math.max(280, el.clientWidth - 28);
+    const h = 150;
+    const g = trendGeometry(pts, today, { w, h });
+    const last = g.pts[g.pts.length - 1];
+    const end = g.end || { ...last, v: last.v };
+    const svg = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true">
+      ${g.ticks.map((tk) => `<line class="grid" x1="${g.pad.l}" x2="${w - g.pad.r}" y1="${tk.y}" y2="${tk.y}"/><text class="tick" x="${g.pad.l - 6}" y="${tk.y + 4}" text-anchor="end">${esc(money(tk.v, 'USD', 2))}</text>`).join('')}
+      ${g.months.map((m) => `<text class="tick" x="${m.x}" y="${h - 4}" text-anchor="middle">${esc(new Date(m.t).toLocaleDateString(undefined, { month: 'short', timeZone: 'UTC' }))}</text>`).join('')}
+      <path class="wash" d="${g.area}"/>
+      <path class="line" d="${g.line}"/>
+      ${g.end ? `<path class="est" d="M${last.x},${last.y}L${g.end.x},${g.end.y}"/>${g.end.yLow != null ? `<line class="whisker" x1="${g.end.x}" x2="${g.end.x}" y1="${g.end.yLow}" y2="${g.end.yHigh}"/>` : ''}` : ''}
+      <line class="cross" x1="0" x2="0" y1="${g.pad.t}" y2="${g.base}" visibility="hidden"/>
+      <circle class="dot" cx="${end.x}" cy="${end.y}" r="4.5"/>
+      <text class="endlab" x="${end.x + 8}" y="${end.y + 1}">${esc(money(end.v, 'USD', 2))}</text>
+      <text class="endsub" x="${end.x + 8}" y="${end.y + 15}">${g.end ? 'today, est.' : esc(day(end.t))}</text>
+    </svg>`;
+    const rows = [...pts].reverse().map(([t, v]) => `<tr><td>Week of ${esc(day(t))}</td><td>${esc(money(v, 'USD', 3))}</td></tr>`);
+    if (today) rows.unshift(`<tr><td>Today (estimate, likely ${esc(range(today.low, today.high, 'USD'))})</td><td>${esc(money(today.value, 'USD', 3))}</td></tr>`);
+    el.innerHTML = `<h3 id="trend-title">${esc(a.area)} average ${esc(gradeLabel)}, last 6 months</h3>
+      <p class="dir">${dir} · 6-month high ${esc(money(sum.high, 'USD', 2))}, low ${esc(money(sum.low, 'USD', 2))}</p>
+      <div class="plot" tabindex="0" role="img" aria-label="${esc(`Line chart of the ${a.area} average ${gradeLabel} price by week. Use the left and right arrow keys to read each week.`)}">${svg}<div class="tip" hidden aria-live="polite"></div></div>
+      ${alertLine()}
+      <details><summary>Show as a table</summary><table><thead><tr><th>Week</th><th>Average /${vu}</th></tr></thead><tbody>${rows.join('')}</tbody></table></details>`;
+
+    // Hover and keys: a crosshair snaps to the nearest week (or today's estimate).
+    const marks = [...g.pts.map((p) => ({ ...p, label: `Week of ${day(p.t)}` })), ...(g.end ? [{ ...g.end, label: `Today, estimated · likely ${range(today.low, today.high, 'USD')}` }] : [])];
+    const plot = el.querySelector('.plot');
+    const tip = el.querySelector('.tip');
+    const cross = el.querySelector('.cross');
+    const scale = () => plot.querySelector('svg').getBoundingClientRect().width / w;
+    let idx = -1;
+    const show = (i) => {
+      idx = Math.max(0, Math.min(marks.length - 1, i));
+      const m = marks[idx];
+      cross.setAttribute('x1', m.x);
+      cross.setAttribute('x2', m.x);
+      cross.setAttribute('visibility', 'visible');
+      tip.replaceChildren();
+      const strong = document.createElement('strong');
+      strong.textContent = money(m.v, 'USD', 3);
+      tip.append(strong, document.createTextNode(m.label));
+      tip.hidden = false;
+      // Inside the plot, beside the crosshair, on the side with more room.
+      const px = m.x * scale();
+      const left = px > plot.clientWidth / 2 ? px - 10 - tip.offsetWidth : px + 10;
+      tip.style.left = `${Math.min(Math.max(0, left), plot.clientWidth - tip.offsetWidth)}px`;
+    };
+    const hide = () => {
+      idx = -1;
+      cross.setAttribute('visibility', 'hidden');
+      tip.hidden = true;
+    };
+    plot.addEventListener('pointermove', (e) => {
+      const x = (e.clientX - plot.getBoundingClientRect().left) / scale();
+      show(marks.reduce((bi, m, i) => (Math.abs(m.x - x) < Math.abs(marks[bi].x - x) ? i : bi), 0));
+    });
+    plot.addEventListener('pointerleave', hide);
+    plot.addEventListener('blur', hide);
+    plot.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        show(idx < 0 ? marks.length - 1 : idx + (e.key === 'ArrowRight' ? 1 : -1));
+      } else if (e.key === 'Escape') hide();
+    });
+  }
+
+  // ---------- price alerts ----------
+  const GRADE_NAME = (id) => GRADES.find((g) => g.id === id).label;
+
+  function alertLine() {
+    if (!alertsEnabled()) return '';
+    const al = savedAlert();
+    if (al)
+      return `<p class="trend-alert"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-bell"/></svg><span>Alert on: ${esc(GRADE_NAME(al.grade).toLowerCase())} at ${esc(money(al.threshold, al.currency, 2))}/${esc(al.unit)} or less near ${esc(al.place || 'your spot')}. <button type="button" class="btn link inline" data-alert>Change</button></span></p>`;
+    return `<p class="trend-alert"><button type="button" class="btn small" data-alert><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-bell"/></svg>Price alert</button><span class="fine">Get a notification when gas here drops to your price.</span></p>`;
+  }
+
+  /** What the alert dialog would save, from the current place and grade. */
+  function alertDraft() {
+    const grade = state.settings.grade;
+    const a = state.averages[grade];
+    const vu = volUnit();
+    const radiusKm = Math.min(40, state.settings.radiusKm);
+    return {
+      grade,
+      unit: vu,
+      currency: 'USD',
+      radiusKm,
+      lat: state.place.lat,
+      lon: state.place.lon,
+      place: state.place.label || '',
+      area: a?.code || null,
+      areaName: a?.area,
+      weekly: a ? convertPrice(a.weekly ?? a.value, 'gal', vu) : null,
+    };
+  }
+
+  function openAlert() {
+    const d = alertDraft();
+    const al = savedAlert();
+    const radius = formatDistance(d.radiusKm, units());
+    const where = d.place || 'this spot';
+    $('#alert-lead').textContent =
+      `${GRADE_NAME(d.grade)} within ${radius} of ${where}.` + (al && al.place !== d.place ? ` Your alert is for ${al.place || 'another spot'} now; saving moves it here.` : '');
+    $('#alert-label').textContent = `Alert me at or below ($/${d.unit})`;
+    $('#alert-how').textContent =
+      `You’ll get a notification when someone shares a price at or below this within ${radius}` +
+      (d.area ? `, or when a new weekly ${d.areaName} average comes out at or below it (latest week: ${money(d.weekly, 'USD', 2)})` : '') +
+      '. At most one every 12 hours. Shared prices come from other Gasfinder users.';
+    const cant = {
+      home: 'On iPhone and iPad, alerts work from the Home Screen app: tap Share, then “Add to Home Screen”, open Gasfinder from there and set the alert.',
+      denied: 'Notifications are blocked for this site. Allow them in your browser’s site settings, then try again.',
+      none: 'This browser can’t show notifications from websites.',
+    }[pushSupport()];
+    $('#alert-body').hidden = !!cant;
+    $('#alert-cant').hidden = !cant;
+    $('#alert-cant').textContent = cant || '';
+    $('#alert-save').hidden = !!cant;
+    $('#alert-save').textContent = al ? 'Save alert' : 'Turn on alert';
+    $('#alert-off').hidden = !al;
+    $('#alert-error').textContent = '';
+    // Suggest a little under the latest weekly average, in 5¢ steps.
+    const suggest = d.weekly ? Math.floor((d.weekly - (d.unit === 'gal' ? 0.1 : 0.03)) * (d.unit === 'gal' ? 20 : 100)) / (d.unit === 'gal' ? 20 : 100) : null;
+    $('#alert-price').value = al && al.grade === d.grade && al.unit === d.unit ? al.threshold.toFixed(2) : suggest ? suggest.toFixed(2) : '';
+    $('#alert').showModal();
+  }
+
+  $('#alert-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const d = alertDraft();
+    const parsed = parsePrice($('#alert-price').value, d.currency);
+    const err = $('#alert-error');
+    if (!parsed) return (err.textContent = `Enter a price per ${d.unit === 'gal' ? 'gallon' : 'litre'}, like ${d.unit === 'gal' ? '3.29' : '0.89'}.`);
+    const btn = $('#alert-save');
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Saving…';
+    err.textContent = '';
+    try {
+      const res = await saveAlert({ ...d, threshold: parsed.value });
+      $('#alert').close();
+      toast(
+        res.pushed === false
+          ? 'Alert saved, but the test notification didn’t go through. Check that notifications are allowed for this site.'
+          : 'Price alert on. A notification saying so should appear.',
+      );
+      renderTrend();
+    } catch (e2) {
+      err.textContent = e2.message || 'Couldn’t save the alert. Try again.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  });
+
+  $('#alert-off').addEventListener('click', async () => {
+    try {
+      await removeAlert();
+      $('#alert').close();
+      toast('Price alert off.');
+      renderTrend();
+    } catch (e) {
+      $('#alert-error').textContent = e.message || 'Couldn’t turn the alert off. Try again.';
+    }
+  });
+
   function renderStatus(msg, kind = '') {
     const el = $('#status');
     el.className = `status ${kind}`;
@@ -415,6 +608,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     renderControls();
     if (state.place && !state.loading) derive();
     renderSummary();
+    renderTrend();
     if (!state.loading) {
       renderList();
       renderStatus();
@@ -496,7 +690,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     const areas = areasFor(place);
     if (sharedEnabled()) {
       try {
-        const inputs = await fetchEstimateInputs(areas);
+        const inputs = await fetchEstimateInputs(areas, 196); // about 6 months, for the trend chart
         const averages = averagesFromInputs(inputs || {}, areas);
         if (Object.keys(averages).length) return { averages, inputs };
       } catch {
@@ -745,7 +939,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
       }
       return;
     }
-    const t = e.target.closest('[data-grade],[data-sort],[data-select],[data-report],[data-share],[data-close],[data-nudge-off],#measure');
+    const t = e.target.closest('[data-grade],[data-sort],[data-select],[data-report],[data-share],[data-close],[data-nudge-off],[data-alert],#measure');
     if (!t) return;
     if (t.dataset.nudgeOff) {
       nudgeOff.add(t.dataset.nudgeOff);
@@ -758,6 +952,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     else if (t.dataset.report) openReport(t.dataset.report);
     else if (t.dataset.share) shareStation(t.dataset.share);
     else if (t.id === 'measure') locate();
+    else if (t.hasAttribute('data-alert')) openAlert();
     else if (t.hasAttribute('data-close')) t.closest('dialog').close();
   });
 
@@ -959,4 +1154,9 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
   });
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  // A saved price alert: check it is still on (and renew it now and then).
+  if (savedAlert())
+    checkAlert()
+      .catch(() => {})
+      .finally(() => state.place && !state.loading && renderTrend());
 }

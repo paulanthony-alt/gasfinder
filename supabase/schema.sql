@@ -313,3 +313,105 @@ $$;
 
 revoke all on function public.area_series(date) from public, anon, authenticated;
 grant execute on function public.area_series(date) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Price-drop alerts, sent by Web Push (free: browsers' own push services
+-- deliver them). Only the alerts edge function (service role) reads or writes
+-- this table; the public anon key has no access at all.
+-- A row holds one browser's push address and keys, the place it watches
+-- (rounded to about 1 km) and the price to watch for. It is deleted when the
+-- person turns the alert off, when the push service says the address is gone,
+-- after 5 failed sends in a row, or 180 days after it was last saved (the app
+-- renews it quietly while it is in use).
+create table if not exists public.price_alerts (
+  id bigint generated always as identity primary key,
+  endpoint text not null unique check (length(endpoint) between 20 and 1000),
+  p256dh text not null check (length(p256dh) between 80 and 100),
+  auth text not null check (length(auth) between 16 and 30),
+  device_id uuid not null,
+  lat double precision not null check (lat between -90 and 90),
+  lon double precision not null check (lon between -180 and 180),
+  place text check (length(place) <= 80),
+  radius_km numeric(5, 2) not null check (radius_km > 0 and radius_km <= 40),
+  grade text not null check (grade in ('regular', 'midgrade', 'premium', 'diesel')),
+  threshold numeric(8, 3) not null check (threshold > 0 and threshold < 1000),
+  unit text not null check (unit in ('gal', 'L')),
+  currency text not null check (currency ~ '^[A-Z]{3}$'),
+  area text check (area is null or area ~ '^[A-Za-z0-9_-]{2,30}$'),
+  area_period date,           -- latest weekly average seen
+  area_below boolean,         -- was it at or below the threshold
+  created_at timestamptz not null default now(),
+  saved_at timestamptz not null default now(),
+  confirmed_at timestamptz,   -- last "alert is on" message
+  last_sent_at timestamptz,   -- last price alert
+  fails integer not null default 0
+);
+create index if not exists price_alerts_device on public.price_alerts (device_id);
+alter table public.price_alerts enable row level security;
+revoke all on public.price_alerts from anon, authenticated;
+grant select, insert, update, delete on public.price_alerts to service_role;
+grant select on public.area_prices to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Service status, for status.html and the daily check in
+-- .github/workflows/monitor.yml. Public (anon): health facts and counts only,
+-- nothing about any person or device. 'problems' is empty when all is well.
+create extension if not exists pg_cron; -- free on Supabase; schedule.sql uses it too
+create or replace function public.service_status()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  with s as (select key, at, value from sync_state),
+  f as (
+    select
+      (select at from s where key = 'averages') as synced_at,
+      (select jsonb_build_object('at', at, 'message', value) from s where key = 'averages_error'
+        and at > coalesce((select at from s where key = 'averages'), '-infinity')) as sync_error,
+      (select max(period) from area_prices where source = 'eia') as eia_week,
+      (select max(period) from area_prices where source = 'derived') as ny_region_week,
+      (select at from s where key = 'alerts_ok') as alerts_ok_at,
+      (select case when value ~ '^\{.*\}$' then value::jsonb end from s where key = 'alerts') as alerts_last,
+      (select at from s where key = 'alerts') as alerts_at,
+      exists (select 1 from cron.job where jobname = 'gasfinder-alerts' and active) as alerts_scheduled
+  )
+  select jsonb_build_object(
+    'checked_at', now(),
+    'averages', jsonb_build_object(
+      'synced_at', f.synced_at,
+      'last_error', f.sync_error,
+      'latest_eia_week', f.eia_week,
+      'latest_ny_region_week', f.ny_region_week),
+    'alerts', jsonb_build_object(
+      'scheduled', f.alerts_scheduled,
+      'last_run_at', f.alerts_at,
+      'last_ok_at', f.alerts_ok_at,
+      'last_run', f.alerts_last,
+      'on', (select count(*) from price_alerts)),
+    'reports', jsonb_build_object(
+      'last_24h', (select count(*) from price_reports where created_at > now() - interval '24 hours'),
+      'last_7d', (select count(*) from price_reports where created_at > now() - interval '7 days'),
+      'last_90d', (select count(*) from price_reports where created_at > now() - interval '90 days')),
+    'estimates', jsonb_build_object(
+      'station_checks', (select n from estimate_stats where id = 1),
+      'pattern_stations', (select stations from estimate_stats where id = 2)),
+    'cron', (select coalesce(jsonb_agg(jsonb_build_object('job', j.jobname, 'schedule', j.schedule, 'active', j.active,
+        'last_run', (select jsonb_build_object('at', d.start_time, 'status', d.status) from cron.job_run_details d
+                     where d.jobid = j.jobid order by d.start_time desc limit 1)) order by j.jobname), '[]'::jsonb)
+      from cron.job j where j.jobname like 'gasfinder-%'),
+    'problems', (select coalesce(jsonb_agg(p), '[]'::jsonb) from (values
+      (case when f.synced_at is null or f.synced_at < now() - interval '13 hours'
+        then 'Area averages have not synced for over 13 hours.' end),
+      (case when f.eia_week is null or f.eia_week < current_date - 11
+        then 'The newest EIA week is more than 11 days old.' end),
+      (case when f.alerts_scheduled and coalesce(f.alerts_ok_at, '-infinity') < now() - interval '3 hours'
+        then 'Price alerts have not finished a run for over 3 hours.' end)
+    ) v(p) where p is not null)
+  )
+  from f;
+$$;
+
+revoke all on function public.service_status() from public;
+grant execute on function public.service_status() to anon, authenticated;

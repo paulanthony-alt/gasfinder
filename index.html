@@ -61,6 +61,7 @@
     </div>
 
     <div id="summary" class="summary" aria-live="polite"></div>
+    <section id="trend" class="trend" aria-labelledby="trend-title" hidden></section>
     <p id="status" class="status" role="status"></p>
     <ol id="list" class="list"></ol>
 
@@ -108,6 +109,29 @@
   </form>
 </dialog>
 
+<dialog id="alert" class="sheet" aria-labelledby="alert-title">
+  <form method="dialog" id="alert-form" novalidate>
+    <h2 id="alert-title">Price alert</h2>
+    <p id="alert-lead" class="muted"></p>
+    <div id="alert-body">
+      <label class="field">
+        <span id="alert-label">Alert me at or below</span>
+        <input name="price" id="alert-price" type="text" inputmode="decimal" autocomplete="off" aria-describedby="alert-how">
+      </label>
+      <p class="fine" id="alert-how"></p>
+      <p class="fine">Saves this browser’s notification address, this place (rounded to about 1 km) and your price on Gasfinder’s server. Turning the alert off deletes them.</p>
+    </div>
+    <p class="fine" id="alert-cant" hidden></p>
+    <p class="perr" id="alert-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="btn link" id="alert-off" hidden>Turn alert off</button>
+      <span class="grow"></span>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="alert-save">Turn on alert</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="settings" class="sheet" aria-labelledby="settings-title">
   <form method="dialog" id="settings-form">
     <h2 id="settings-title">Settings</h2>
@@ -144,6 +168,7 @@
       <input name="tankerkoenigKey" type="text" autocomplete="off" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000">
     </label>
     <p class="fine">Live prices for Germany. Free key at <a href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">creativecommons.tankerkoenig.de</a>. France needs no key.</p>
+    <p class="fine"><a href="status.html">Service status</a>: whether averages and price alerts are up to date.</p>
     <div class="actions">
       <span class="grow"></span>
       <button type="button" class="btn" data-close>Cancel</button>
@@ -161,6 +186,7 @@
   <symbol id="i-sliders" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></g></symbol>
   <symbol id="i-route" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 2 2 12l10 10 10-10L12 2Zm-3 13v-3a2 2 0 0 1 2-2h5m-2-2 2 2-2 2"/></symbol>
   <symbol id="i-share" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4l2-2Zm4 5h4"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4"/></symbol>
 </svg>
 

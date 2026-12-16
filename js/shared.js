@@ -9,8 +9,8 @@ const KEY_QUEUE = 'gf.shareQueue.v1';
 
 export const sharedEnabled = () => !!(SHARED.url && SHARED.anonKey);
 
-/** Anonymous random id for this browser; used only for the server's rate limit. */
-function deviceId() {
+/** Anonymous random id for this browser; used only for the server's rate limits. */
+export function deviceId() {
   try {
     let id = localStorage.getItem(KEY_DEVICE);
     if (!id) localStorage.setItem(KEY_DEVICE, (id = crypto.randomUUID()));
@@ -54,6 +54,9 @@ async function call(path, body, { minimal = false, api = 'rest/v1', timeoutMs = 
     clearTimeout(t);
   }
 }
+
+/** Calls one of the app's edge functions (see supabase/functions). */
+export const callFunction = (name, body) => call(name, body, { api: 'functions/v1', timeoutMs: 20000 });
 
 /** Rectangle around a point, in degrees. */
 export function bbox({ lat, lon }, radiusKm) {

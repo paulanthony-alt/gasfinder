@@ -7,6 +7,8 @@ Find the cheapest gas stations near you and see roughly how far away each one is
 - **Ranked by price**: Regular, Mid, Premium or Diesel. Sort by *Cheapest*, *Nearest* or *Best value*. Best value adds the fuel you burn driving there and back.
 - **How far**: straight-line distance, compass direction, and an estimated drive time (see below). Each station has a one-tap **Directions** link.
 - **Savings**: how far the cheapest price is below the area average, and what that saves on a typical fill-up.
+- **Price trend** (US): the area's weekly average over the last 6 months, with today's estimate and how much it moved in the last 4 weeks. Hover or use the arrow keys to read each week, or open it as a table.
+- **Price alerts**: a notification on your phone or computer when gas near you drops to your price. See [Price alerts](#price-alerts-web-push).
 - **Your own prices**: tap *Add price* to save the price you see at a station. It ranks with the rest and is stamped with the time you entered it.
 - **Share**: the share button in the top bar sends the app's link; *Share* on a station sends its price and a link that opens the app at that station. Links show a preview picture in chat apps.
 - Works on phones; installable as a home-screen app (PWA).
@@ -78,6 +80,31 @@ Everything here is free public data plus the prices people share; nothing comes 
 
 Setup, once: add the free EIA key as the `EIA_API_KEY` secret (step 5 above), deploy the `sync-averages` function, run it once by hand (each run also fills one more year of history, so run it about 8 times for the full history back to 2019), then run `schedule.sql` in the SQL editor.
 
+## Price alerts (Web Push)
+
+Under the trend chart, **Price alert** asks for a price and sends a notification when either happens near the place you're looking at:
+
+- someone shares a price at or below it, for your grade, within your search radius (a real report, never an estimate), or
+- a new weekly area average comes out at or below it (after the week before was above).
+
+At most one alert every 12 hours, plus one “alert is on” message when you save it. One alert per browser; change or turn it off from the same button. On iPhone and iPad, alerts work only from the Home Screen app (Share → Add to Home Screen, iOS 16.4 or later); the dialog says so.
+
+**Free.** Messages go through the browsers' own push services (Google for Chrome, Mozilla for Firefox, Apple for Safari, Microsoft for Edge on Windows) at no cost. The `alerts` edge function checks for new prices every hour, started by `pg_cron` ([`supabase/schedule.sql`](supabase/schedule.sql)). It encrypts each message for the one browser that should read it (RFC 8291) and signs it with the app's own key pair (VAPID), using nothing but the built-in WebCrypto: no third-party push service and no account.
+
+**What is stored.** The browser's push address and keys, the place rounded to about 1 km, the grade, the price and the radius, in the `price_alerts` table, which only the function can read. Turning the alert off deletes the row. So do the push service saying the address is gone, 5 failed sends in a row, or 180 days without a save (the app saves it again quietly once a month while you use it).
+
+Setup, once: run `node scripts/vapid-keys.mjs`, put the public key in `js/config.js` (`PUSH.publicKey`) and both keys in Supabase as the Edge Function secrets `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, deploy the `alerts` function, and run `schedule.sql`. With no public key in `config.js`, alerts are hidden.
+
+## Monitoring
+
+[`status.html`](https://paulanthony-alt.github.io/gasfinder/status.html) (linked in Settings) shows whether the area averages are up to date, the newest EIA week, when price alerts last ran, and how many prices were shared lately. It reads `service_status()` in the database, which lists any problems in plain words: averages not synced for 13 hours, an EIA week more than 11 days old, or alerts not finishing a run for 3 hours. Failed runs of `sync-averages` and `alerts` are recorded with their error.
+
+Every day at 13:23 UTC the **Daily service check** workflow ([`.github/workflows/monitor.yml`](.github/workflows/monitor.yml)) runs `scripts/check-status.mjs`, which fails when there are problems. GitHub emails the repository owner about failed scheduled runs. GitHub pauses scheduled workflows after 60 days without commits; turn it back on from the **Actions** tab if that happens. Run the same check by hand with `node scripts/check-status.mjs`.
+
+## API
+
+Everything the app reads and writes is documented in [`docs/api.md`](docs/api.md), for a future website or app: shared prices, report history, averages and estimates, adding prices, price alerts and service status, with the limits and the rules that come with the data (estimates labelled as such, no Google prices, no scraping).
+
 ## How the distance is estimated
 
 1. Straight-line (great-circle) distance from you to the station.
@@ -104,7 +131,7 @@ It is published with GitHub Pages at https://paulanthony-alt.github.io/gasfinder
 npm test
 ```
 
-Unit tests cover the distance maths, unit conversion, trip cost, station parsing, price merging, area averages, shared reports, price entry and typo checks, the area mapping by county, the trend models, station estimates, brand and neighbourhood patterns and their accuracy checks, and the `sync-averages` function (with the network mocked).
+Unit tests cover the distance maths, unit conversion, trip cost, station parsing, price merging, area averages, shared reports, price entry and typo checks, the area mapping by county, the trend models, station estimates, brand and neighbourhood patterns and their accuracy checks, the trend chart's scales, Web Push encryption (against the worked example in RFC 8291) and signing, the alert rules, the status page, and the `sync-averages` and `alerts` functions (with the network and database mocked).
 
 ## Files
 
@@ -120,14 +147,20 @@ Unit tests cover the distance maths, unit conversion, trip cost, station parsing
 | `js/areas.js` | Which EIA and NYSERDA areas a place is in, by state and county |
 | `js/estimate.js` | Trend models, today's averages, station estimates, brand and neighbourhood patterns, and their accuracy checks (shared with the edge functions) |
 | `js/shared.js`, `js/config.js` | Shared price reports, Google prices and averages through Supabase, and their settings |
-| `supabase/schema.sql` | Database: shared reports, the Google request counter, area prices, trend models and accuracy checks |
-| `supabase/schedule.sql` | Runs `sync-averages` every 6 hours with `pg_cron` |
-| `supabase/functions/` | Edge functions: `google-prices` (Google Places, capped at the free allowance), `eia` (averages with the server's EIA key) and `sync-averages` (EIA and NYSERDA figures, models and checks) |
+| `supabase/schema.sql` | Database: shared reports, the Google request counter, area prices, trend models, accuracy checks, price alerts and `service_status()` |
+| `supabase/schedule.sql` | Runs `sync-averages` every 6 hours and `alerts` every hour with `pg_cron` |
+| `supabase/functions/` | Edge functions: `google-prices` (Google Places, capped at the free allowance), `eia` (averages with the server's EIA key), `sync-averages` (EIA and NYSERDA figures, models and checks) and `alerts` (price alerts by Web Push; `_shared/webpush.js` does the encryption and signing) |
 | `scripts/inject-keys.mjs` | Deploy step: writes the Google Maps browser key from the repository secret |
 | `js/entry.js` | Reading typed prices (3499 → 3.499) and spotting likely typos |
+| `js/trend.js` | The trend chart's scales and summary |
+| `js/alerts.js` | Price alerts in the browser: permission, push subscription, save and remove |
+| `status.html`, `js/status.js` | The service status page |
+| `docs/api.md` | The API, for other websites and apps |
+| `scripts/check-status.mjs`, `.github/workflows/monitor.yml` | The daily service check |
+| `scripts/vapid-keys.mjs` | Makes the key pair for price alerts |
 | `js/store.js` | Settings and reports in localStorage |
 | `js/demo.js` | Sample data |
-| `sw.js`, `manifest.webmanifest`, `icons/` | Offline shell, install and home-screen icons |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Offline shell, alert notifications, install and home-screen icons |
 | `og.png` | Link preview picture for chats and social apps |
 
 Map data © OpenStreetMap contributors. With Google set up: map and station prices © Google.

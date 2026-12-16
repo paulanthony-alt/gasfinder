@@ -12,6 +12,8 @@
 //   4. A check of station estimates against later reports (backtest).
 //   5. Brand gaps from reported stations, and a check of brand-and-
 //      neighbourhood estimates for unreported stations (patternBacktest).
+// Each run's outcome is kept in sync_state ('averages', or 'averages_error'
+// when it fails) for service_status() in supabase/schema.sql.
 // Needs EIA_API_KEY (a Supabase secret); SUPABASE_URL and
 // SUPABASE_SERVICE_ROLE_KEY are provided by Supabase.
 
@@ -191,10 +193,14 @@ export function makeHandler(env, fetchImpl = fetch, now = () => Date.now()) {
       const pattern = patternBacktest(checked, areaValue);
       await upsert('estimate_stats', 'id', [{ id: 2, ...pattern, updated_at: at }]);
 
-      await setState('averages', t0);
-      return json({ status: 'ok', eia: recent.length, backfilled, derived: derived.length, models: models.length, reports: reports.length, stats, brands: brands.length, pattern, ms: now() - t0 }, 200, cors);
+      const summary = { eia: recent.length, backfilled, derived: derived.length, models: models.length, reports: reports.length, brands: brands.length, ms: now() - t0 };
+      await setState('averages', t0, JSON.stringify(summary));
+      return json({ status: 'ok', ...summary, stats, pattern }, 200, cors);
     } catch (e) {
-      return json({ status: 'error', error: String(e?.message || e) }, 502, cors);
+      const error = String(e?.message || e);
+      // Kept for service_status(), the status page and the daily check.
+      await setState('averages_error', now(), error.slice(0, 300)).catch(() => {});
+      return json({ status: 'error', error }, 502, cors);
     }
   };
 }

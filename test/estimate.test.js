@@ -315,3 +315,25 @@ test('sync-averages: fetches, derives, models, checks and records; then rests fi
   const off = await (await makeHandler({}, fetchImpl)(new Request('https://x/', { method: 'POST' }))).json();
   assert.equal(off.status, 'off');
 });
+
+test('sync-averages: a failed run is recorded for the status check, without the key', async () => {
+  const now = periodTime('2026-12-16');
+  const writes = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('sync_state?select')) return new Response('[]', { status: 200 });
+    if (u.includes('api.eia.gov')) return new Response('down', { status: 503 });
+    if (u.includes('sync_state?on_conflict')) {
+      writes.push(...JSON.parse(init.body));
+      return new Response(null, { status: 201 });
+    }
+    throw new Error(`unexpected ${u}`);
+  };
+  const h = makeHandler({ EIA_API_KEY: 'eia-secret', SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc' }, fetchImpl, () => now);
+  const res = await h(new Request('https://x/', { method: 'POST' }));
+  assert.equal(res.status, 502);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].key, 'averages_error');
+  assert.match(writes[0].value, /api\.eia\.gov answered 503/);
+  assert.equal(JSON.stringify(writes).includes('eia-secret'), false);
+});

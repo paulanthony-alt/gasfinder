@@ -26,7 +26,7 @@ jobs:
       - name: Collect the site files
         run: |
           mkdir _site
-          cp -r index.html manifest.webmanifest sw.js og.png css js icons _site/
+          cp -r index.html status.html manifest.webmanifest sw.js og.png css js icons _site/
           touch _site/.nojekyll
       - name: Add the Google Maps browser key, if one is set
         env:

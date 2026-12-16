@@ -18,3 +18,9 @@ export const SHARED = {
 // edge function, whose own key stays on the server. See "Google prices" in
 // README.md.
 export const GOOGLE = { mapsKey: '' };
+
+// Price alerts by Web Push (optional). The public half of the key pair that
+// signs the app's push messages: public by design, like a padlock anyone can
+// see. The private half is only a Supabase secret (VAPID_PRIVATE_KEY) used by
+// the alerts edge function. Leave empty to hide price alerts.
+export const PUSH = { publicKey: 'BGt_rPEfC3WgkyK2EZZ1y2AC76Y786-ml-1MyUuBlMFh7Vi2FlqZrAW7zPcukRZ9avBxojx8avpFtAOB2vnRG-U' };
