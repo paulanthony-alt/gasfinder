@@ -8,6 +8,18 @@
 <meta name="theme-color" content="#ffd21f">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Gasfinder">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Gasfinder">
+<meta property="og:title" content="Gasfinder: the cheapest gas near you">
+<meta property="og:description" content="See every gas station around you ranked by price, with how far each one is. Add the prices you see so your friends save too.">
+<meta property="og:url" content="https://paulanthony-alt.github.io/gasfinder/">
+<meta property="og:image" content="https://paulanthony-alt.github.io/gasfinder/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Gasfinder: a gas price sign reading 2.99 and a map of nearby stations">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap">
@@ -27,6 +39,9 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-locate"/></svg>
     </button>
   </form>
+  <button type="button" id="share-app" class="icon-btn ghost" aria-label="Share Gasfinder" title="Share Gasfinder">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-share"/></svg>
+  </button>
   <button type="button" id="open-settings" class="icon-btn ghost" aria-label="Settings" title="Settings">
     <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sliders"/></svg>
   </button>
@@ -150,6 +165,7 @@
   <symbol id="i-target" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></g></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></g></symbol>
   <symbol id="i-route" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 2 2 12l10 10 10-10L12 2Zm-3 13v-3a2 2 0 0 1 2-2h5m-2-2 2 2-2 2"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4"/></symbol>
 </svg>
 

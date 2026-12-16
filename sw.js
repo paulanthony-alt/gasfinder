@@ -1,6 +1,6 @@
 // Offline shell: cache the app's own files so it opens without a connection.
 // Station and price lookups always go to the network.
-const CACHE = 'gasfinder-v3';
+const CACHE = 'gasfinder-v4';
 const SHELL = ['./', 'index.html', 'css/styles.css', 'js/app.js', 'js/geo.js', 'js/store.js', 'js/stations.js', 'js/prices.js', 'js/demo.js', 'js/averages.js', 'js/shared.js', 'js/config.js', 'icons/icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));

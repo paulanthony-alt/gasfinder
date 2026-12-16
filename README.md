@@ -8,6 +8,7 @@ Find the cheapest gas stations near you and see roughly how far away each one is
 - **How far**: straight-line distance, compass direction, and an estimated drive time (see below). Each station has a one-tap **Directions** link.
 - **Savings**: how far the cheapest price is below the area average, and what that saves on a typical fill-up.
 - **Your own prices**: tap *Add price* to save the price you see at a station. It ranks with the rest and is stamped with the time you entered it.
+- **Share**: the share button in the top bar sends the app's link; *Share* on a station sends its price and a link that opens the app at that station. Links show a preview picture in chat apps.
 - Works on phones; installable as a home-screen app (PWA).
 
 ## Where prices come from
@@ -84,6 +85,7 @@ Unit tests cover the distance maths, unit conversion, trip cost, station parsing
 | `supabase/schema.sql` | Database table, rules and query for shared reports |
 | `js/store.js` | Settings and reports in localStorage |
 | `js/demo.js` | Sample data |
-| `sw.js`, `manifest.webmanifest` | Offline shell and install |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Offline shell, install and home-screen icons |
+| `og.png` | Link preview picture for chats and social apps |
 
 Map data © OpenStreetMap contributors.

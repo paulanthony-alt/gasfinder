@@ -164,6 +164,7 @@ body:not(.has-place) .mapwrap { display: none; }
 .btn.small svg { width: 17px; height: 17px; }
 .btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .btn.link { border: 0; background: none; color: var(--hot); padding: 0 6px; }
+.btn.link.inline { min-height: 0; padding: 0; color: var(--ink); text-decoration: underline; font-size: inherit; }
 
 .skel { height: 104px; position: relative; background: linear-gradient(90deg, var(--card) 30%, var(--line) 50%, var(--card) 70%) 0 0 / 300% 100%; animation: shimmer 1.2s linear infinite; }
 @keyframes shimmer { to { background-position: -150% 0; } }

@@ -142,6 +142,13 @@ import { fetchAverages } from './averages.js';
       <span class="per">/${volUnit()}</span></div>`;
   }
 
+  /** Distance line; from a shared link it is measured from the shared station, not the viewer. */
+  function distText(r) {
+    const d = formatDistance(r.km, units());
+    if (state.place.anchor) return r.km < 0.06 ? 'The shared station' : `${d} ${r.dir} of the shared station`;
+    return `${d} ${r.dir} · ≈ ${formatMinutes(r.drive.minutes)} drive`;
+  }
+
   function renderSummary() {
     const el = $('#summary');
     if (!state.place || state.loading) return (el.innerHTML = '');
@@ -169,7 +176,7 @@ import { fetchAverages } from './averages.js';
       <span class="kicker">Cheapest ${esc(gradeLabel)} within ${esc(radius)}</span>
       <span class="hero-main">${priceSign(cheapest, 'big')}
         <span class="hero-txt"><strong>${esc(cheapest.s.name)}</strong>
-        <span>${esc(formatDistance(cheapest.km, u))} ${esc(cheapest.dir)} · ≈ ${esc(formatMinutes(cheapest.drive.minutes))} drive</span></span></span>
+        <span>${esc(distText(cheapest))}</span></span></span>
       <span class="facts">
         ${aa ? `<span><b>${esc(diffText(cheapest.price - aa.value, cheapest.currency))}</b> the ${esc(aa.area)} average of ${esc(money(aa.value, aa.currency, 3))}/${vu} (${state.demo ? 'sample' : 'EIA'}, week of ${esc(aa.week)})${cheapest.price < aa.value ? ` · ≈ <b>${esc(money((aa.value - cheapest.price) * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}` : ''}</span>` : ''}
         ${priced > 2 && save > 0.0005 ? `<span><b>${esc(money(save, cheapest.currency, 2))}/${vu}</b> under the ${priced}-station average · ≈ <b>${esc(money(save * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}</span>` : ''}
@@ -196,6 +203,8 @@ import { fetchAverages } from './averages.js';
     if (msg != null) return (el.textContent = msg);
     if (!state.place) return (el.textContent = '');
     if (state.demo) return (el.innerHTML = '<b>Sample data.</b> Stations and prices are made up, to show how the app works.');
+    if (state.place.anchor)
+      return (el.innerHTML = `Showing stations around a shared station. <button type="button" class="btn link inline" id="measure">Use my location</button> to see how far they are from you.`);
     const kinds = [...state.providers, state.sharedOn ? 'shared reports' : 'your reports'];
     let src = `Prices: ${kinds.join(', ')}`;
     if (Object.keys(state.averages).length) src += ' · Averages: U.S. EIA';
@@ -225,7 +234,7 @@ import { fetchAverages } from './averages.js';
             <span class="info">
               <span class="name">${esc(s.name)}${tags}</span>
               ${s.address ? `<span class="addr">${esc(s.address)}</span>` : ''}
-              <span class="dist"><b>${esc(formatDistance(r.km, u))}</b> ${esc(r.dir)} · ≈ ${esc(formatMinutes(r.drive.minutes))} drive</span>
+              <span class="dist">${state.place.anchor ? esc(distText(r)) : `<b>${esc(formatDistance(r.km, u))}</b> ${esc(r.dir)} · ≈ ${esc(formatMinutes(r.drive.minutes))} drive`}</span>
               ${src ? `<span class="src">${esc(src)}${aa && r.price != null ? ` · <span class="${r.price < aa.value - 0.004 ? 'below' : 'above'}">${esc(diffText(r.price - aa.value, r.currency))} avg</span>` : ''}</span>` : ''}
             </span>
           </button>
@@ -234,6 +243,8 @@ import { fetchAverages } from './averages.js';
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-route"/></svg>Directions</a>
             <button type="button" class="btn small" data-report="${esc(s.id)}">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edit"/></svg>${p ? 'Update price' : 'Add price'}</button>
+            <button type="button" class="btn small" data-share="${esc(s.id)}" aria-label="Share ${esc(s.name)}">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-share"/></svg>Share</button>
           </div>
         </li>`;
       })
@@ -280,7 +291,7 @@ import { fetchAverages } from './averages.js';
     const { lat, lon } = state.place;
     meMarker?.remove();
     radiusCircle?.remove();
-    meMarker = L.marker([lat, lon], {
+    if (!state.place.anchor) meMarker = L.marker([lat, lon], {
       icon: L.divIcon({ className: 'me', html: '<span></span>', iconSize: [22, 22] }),
       keyboard: false, interactive: false, zIndexOffset: 1000,
     }).addTo(map);
@@ -463,14 +474,58 @@ import { fetchAverages } from './averages.js';
   };
 
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-grade],[data-sort],[data-select],[data-report],[data-close]');
+    const t = e.target.closest('[data-grade],[data-sort],[data-select],[data-report],[data-share],[data-close],#measure');
     if (!t) return;
     if (t.dataset.grade) update({ grade: t.dataset.grade });
     else if (t.dataset.sort) update({ sort: t.dataset.sort });
     else if (t.dataset.select) select(t.dataset.select);
     else if (t.dataset.report) openReport(t.dataset.report);
+    else if (t.dataset.share) shareStation(t.dataset.share);
+    else if (t.id === 'measure') locate();
     else if (t.hasAttribute('data-close')) t.closest('dialog').close();
   });
+
+  // ---------- sharing ----------
+  const APP_URL = location.origin + location.pathname;
+
+  /** Native share sheet where there is one, else copy the link. */
+  async function share({ title, text, url }) {
+    if (navigator.share) {
+      try {
+        return await navigator.share({ title, text, url });
+      } catch (e) {
+        if (e.name === 'AbortError') return; // closed the sheet
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text ? `${text}\n${url}` : url);
+      toast('Link copied. Paste it to your friends.');
+    } catch {
+      toast(url);
+    }
+  }
+
+  /** A link that opens the app around a station, with it selected. */
+  function stationLink(s) {
+    const q = new URLSearchParams({ lat: s.lat.toFixed(5), lon: s.lon.toFixed(5), grade: state.settings.grade });
+    return `${APP_URL}?${q}`;
+  }
+
+  function shareStation(id) {
+    const r = state.rows.find((x) => x.s.id === id);
+    if (!r) return;
+    const grade = GRADES.find((g) => g.id === state.settings.grade).label;
+    const where = r.s.address ? ` (${r.s.address})` : '';
+    const text =
+      r.price != null
+        ? `${grade} gas is ${money(r.price, r.currency, 3)}/${volUnit()} at ${r.s.name}${where}.`
+        : `Gas station: ${r.s.name}${where}.`;
+    share({ title: `${r.s.name} on Gasfinder`, text, url: stationLink(r.s) });
+  }
+
+  $('#share-app').addEventListener('click', () =>
+    share({ title: 'Gasfinder', text: 'Find the cheapest gas near you, and add the prices you see.', url: APP_URL }),
+  );
 
   // Arrow keys move between options in the segmented controls.
   document.addEventListener('keydown', (e) => {
@@ -544,8 +599,19 @@ import { fetchAverages } from './averages.js';
   // ---------- start ----------
   render();
   ensureMap();
+  const params = new URLSearchParams(location.search);
+  const linkLat = parseFloat(params.get('lat'));
+  const linkLon = parseFloat(params.get('lon'));
   if (location.hash === '#demo') load({ ...DEMO_PLACE }, { demo: true });
-  else
+  else if (Math.abs(linkLat) <= 90 && Math.abs(linkLon) <= 180) {
+    // Opened from a shared station link: show that area and pick the station.
+    if (GRADES.some((g) => g.id === params.get('grade'))) state.settings.grade = params.get('grade');
+    const at = { lat: linkLat, lon: linkLon };
+    load({ ...at, label: '', country: '', anchor: true }).then(() => {
+      const hit = state.rows.find((r) => haversineKm(r.s, at) < 0.06);
+      if (hit) select(hit.s.id, { scroll: true });
+    });
+  } else
     navigator.permissions
       ?.query({ name: 'geolocation' })
       .then((p) => p.state === 'granted' && locate())
