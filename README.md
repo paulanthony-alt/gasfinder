@@ -72,7 +72,9 @@ Everything here is free public data plus the prices people share; nothing comes 
 
 **Station estimates (switch on by themselves once accurate).** A shared price stays useful after the 7 days it is shown for: the station's price moved with its area's average since then. So a station with only older reports (up to 90 days) gets an estimate: each report moved by the area's change since it was made, newer reports weighing more. Before any of that is shown, the method is checked against every later shared price: the app turns station estimates on only after 20 such checks, with 80% of them within 15¢. The range shown is what covered 80% of the checks for reports of that age. Until then the summary says how many checks there are so far.
 
-**How it runs, free.** The `sync-averages` edge function downloads EIA and NYSERDA figures, learns the trend models and runs the accuracy checks, and stores the results in the database (tables `area_prices`, `area_models`, `estimate_stats`). The database runs it every 6 hours with `pg_cron` ([`supabase/schedule.sql`](supabase/schedule.sql)); it does real work at most once every 5 hours. The app reads one small summary per search (`estimate_inputs`), and station history only once estimates are on. If the database can't answer, the app falls back to EIA's plain weekly numbers through the `eia` function, or with your own EIA key from Settings.
+**Stations nobody has reported (switch on by themselves once accurate).** A station sits a fairly steady amount above or below its area average, and its brand and neighbourhood explain part of that. From every shared report the app learns each reported station's usual gap, each brand's gap (the brand is taken from OpenStreetMap and sent with each report; a brand backed by few stations is pulled towards zero), and what is left of nearby stations' gaps, weighted by distance. A station with no reports then gets today's area average plus its brand's and neighbourhood's gap, e.g. “Estimate: 9¢ below the area average, from 6 reported Mobil stations and 3 reported stations nearby”. Stations with neither another reported station of their brand nor one nearby get nothing. No brand or area numbers are written into the code: all of them come from reports. To check it, every reported station is predicted from the other stations only, exactly the situation of an unreported one; the app switches these estimates on only with at least 20 such stations and 40 checks, 80% of them within 20¢, and a smaller error than the plain area average. The range shown is what covered 80% of those checks. An estimate from a station's own reports always takes precedence.
+
+**How it runs, free.** The `sync-averages` edge function downloads EIA and NYSERDA figures, learns the trend models and brand gaps, runs the accuracy checks, and stores the results in the database (tables `area_prices`, `area_models`, `brand_gaps`, `estimate_stats`). The database runs it every 6 hours with `pg_cron` ([`supabase/schedule.sql`](supabase/schedule.sql)); it does real work at most once every 5 hours. The app reads one small summary per search (`estimate_inputs`), and nearby report history only once either kind of station estimate is on. If the database can't answer, the app falls back to EIA's plain weekly numbers through the `eia` function, or with your own EIA key from Settings.
 
 Setup, once: add the free EIA key as the `EIA_API_KEY` secret (step 5 above), deploy the `sync-averages` function, run it once by hand (each run also fills one more year of history, so run it about 8 times for the full history back to 2019), then run `schedule.sql` in the SQL editor.
 
@@ -102,7 +104,7 @@ It is published with GitHub Pages at https://paulanthony-alt.github.io/gasfinder
 npm test
 ```
 
-Unit tests cover the distance maths, unit conversion, trip cost, station parsing, price merging, area averages, shared reports, price entry and typo checks, the area mapping by county, the trend models, station estimates and their accuracy checks, and the `sync-averages` function (with the network mocked).
+Unit tests cover the distance maths, unit conversion, trip cost, station parsing, price merging, area averages, shared reports, price entry and typo checks, the area mapping by county, the trend models, station estimates, brand and neighbourhood patterns and their accuracy checks, and the `sync-averages` function (with the network mocked).
 
 ## Files
 
@@ -116,7 +118,7 @@ Unit tests cover the distance maths, unit conversion, trip cost, station parsing
 | `js/prices.js` | Price providers, matching prices to stations, your reports |
 | `js/averages.js` | US area averages for today and station estimates, from the database or EIA |
 | `js/areas.js` | Which EIA and NYSERDA areas a place is in, by state and county |
-| `js/estimate.js` | Trend models, today's averages, station estimates and their accuracy checks (shared with the edge functions) |
+| `js/estimate.js` | Trend models, today's averages, station estimates, brand and neighbourhood patterns, and their accuracy checks (shared with the edge functions) |
 | `js/shared.js`, `js/config.js` | Shared price reports, Google prices and averages through Supabase, and their settings |
 | `supabase/schema.sql` | Database: shared reports, the Google request counter, area prices, trend models and accuracy checks |
 | `supabase/schedule.sql` | Runs `sync-averages` every 6 hours with `pg_cron` |

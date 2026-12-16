@@ -202,14 +202,35 @@ create table if not exists public.sync_state (
   value text
 );
 
+-- Stations nobody has reported: brand and neighbourhood patterns (patternBacktest
+-- in js/estimate.js). Reports carry the station's brand from OpenStreetMap;
+-- estimate_stats row 2 holds the patterns' accuracy check.
+alter table public.price_reports add column if not exists brand text
+  check (brand is null or length(brand) between 1 and 60);
+grant insert (brand) on public.price_reports to anon, authenticated;
+
+alter table public.estimate_stats drop constraint if exists estimate_stats_id_check;
+alter table public.estimate_stats add constraint estimate_stats_id_check check (id in (1, 2));
+alter table public.estimate_stats add column if not exists stations integer;
+alter table public.estimate_stats add column if not exists params jsonb;
+
+create table if not exists public.brand_gaps (
+  brand text primary key check (length(brand) between 1 and 60), -- brandKey() of the brand
+  gap numeric(6, 3) not null,  -- $/gal above (+) or below (-) the area average
+  stations integer not null,   -- reported stations behind it
+  updated_at timestamptz not null default now()
+);
+
 alter table public.area_prices enable row level security;
 alter table public.area_models enable row level security;
 alter table public.estimate_stats enable row level security;
 alter table public.sync_state enable row level security;
-revoke all on public.area_prices, public.area_models, public.estimate_stats, public.sync_state from anon, authenticated;
+alter table public.brand_gaps enable row level security;
+revoke all on public.area_prices, public.area_models, public.estimate_stats, public.sync_state, public.brand_gaps from anon, authenticated;
 -- The sync function (service role) reads and writes these through the REST API.
 grant select, insert, update on public.area_prices, public.area_models, public.estimate_stats, public.sync_state to service_role;
 grant select on public.price_reports to service_role;
+grant select, insert, update, delete on public.brand_gaps to service_role;
 
 -- Everything the app needs to compute averages and estimates for up to 12 areas.
 create or replace function public.estimate_inputs(p_areas text[], p_since date)
@@ -235,7 +256,11 @@ as $$
         select area, jsonb_object_agg(grade, to_jsonb(m) - 'area' - 'grade' - 'updated_at') as grades
         from area_models m where area = any (p_areas[1:12]) group by area
       ) t), '{}'::jsonb),
-    'stats', (select to_jsonb(s) - 'id' from estimate_stats s where id = 1),
+    'stats', (select to_jsonb(s) - 'id' - 'stations' - 'params' from estimate_stats s where id = 1),
+    'pattern', (select to_jsonb(s) - 'id' - 'buckets' from estimate_stats s where id = 2),
+    'brands', coalesce((
+      select jsonb_object_agg(brand, jsonb_build_object('gap', gap, 'stations', stations)) from brand_gaps
+    ), '{}'::jsonb),
     'synced_at', (select at from sync_state where key = 'averages')
   );
 $$;
@@ -245,20 +270,21 @@ grant execute on function public.estimate_inputs(text[], date) to anon, authenti
 
 -- Reports from the last 90 days inside a rectangle, for station estimates.
 -- No device ids.
-create or replace function public.station_history(
+drop function if exists public.station_history(double precision, double precision, double precision, double precision);
+create function public.station_history(
   min_lat double precision, max_lat double precision,
   min_lon double precision, max_lon double precision
 )
 returns table (
   station_id text, station_name text, lat double precision, lon double precision,
-  grade text, price numeric, unit text, currency text, reported_at timestamptz, area text
+  grade text, price numeric, unit text, currency text, reported_at timestamptz, area text, brand text
 )
 language sql
 stable
 security definer
 set search_path = public
 as $$
-  select r.station_id, r.station_name, r.lat, r.lon, r.grade, r.price, r.unit, r.currency, r.created_at, r.area
+  select r.station_id, r.station_name, r.lat, r.lon, r.grade, r.price, r.unit, r.currency, r.created_at, r.area, r.brand
   from price_reports r
   where r.lat between min_lat and max_lat
     and r.lon between min_lon and max_lon

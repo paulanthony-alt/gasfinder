@@ -10,12 +10,14 @@
 //      (the mean of its last four published weeks).
 //   3. A nowcast model per area and grade (fitModel in estimate.js).
 //   4. A check of station estimates against later reports (backtest).
+//   5. Brand gaps from reported stations, and a check of brand-and-
+//      neighbourhood estimates for unreported stations (patternBacktest).
 // Needs EIA_API_KEY (a Supabase secret); SUPABASE_URL and
 // SUPABASE_SERVICE_ROLE_KEY are provided by Supabase.
 
 import { corsHeaders, json } from '../_shared/http.js';
 import { EIA_AREAS, PRODUCTS, NY_REGIONS } from '../_shared/areas.js';
-import { fitModel, backtest, valueAt, periodTime, DAY } from '../_shared/estimate.js';
+import { fitModel, backtest, valueAt, periodTime, DAY, stationGaps, brandGaps, patternBacktest } from '../_shared/estimate.js';
 
 const GRADE_OF = Object.fromEntries(Object.entries(PRODUCTS).map(([g, p]) => [p, g]));
 export const OLDEST = '2019-01-01';
@@ -55,7 +57,7 @@ export function makeHandler(env, fetchImpl = fetch, now = () => Date.now()) {
       signal: AbortSignal.timeout(30000),
     });
     if (!res.ok) throw new Error(`database answered ${res.status} for ${path.split('?')[0]}`);
-    return res.status === 204 || init.method === 'POST' ? null : res.json();
+    return res.status === 204 || init.method === 'POST' || init.method === 'DELETE' ? null : res.json();
   };
   const upsert = async (table, conflict, rows) => {
     for (let i = 0; i < rows.length; i += 1000)
@@ -161,7 +163,7 @@ export function makeHandler(env, fetchImpl = fetch, now = () => Date.now()) {
       const reports = [];
       for (let from = 0; ; from += 1000) {
         const page = await db(
-          `price_reports?select=station_id,grade,price,created_at,area&unit=eq.gal&currency=eq.USD&area=not.is.null` +
+          `price_reports?select=station_id,station_name,brand,lat,lon,grade,price,created_at,area&unit=eq.gal&currency=eq.USD&area=not.is.null` +
             `&created_at=gte.${day(t0 - 180 * DAY)}&order=created_at.asc`,
           { headers: { 'Range-Unit': 'items', Range: `${from}-${from + 999}` } },
         );
@@ -170,17 +172,27 @@ export function makeHandler(env, fetchImpl = fetch, now = () => Date.now()) {
       }
       // Series are looked up as 'area|grade', so one backtest covers every grade.
       const modelOf = Object.fromEntries(models.map((m) => [`${m.area}|${m.grade}`, m]));
-      const stats = backtest(
-        reports.map((r) => ({ station: r.station_id, grade: r.grade, price: +r.price, at: Date.parse(r.created_at), area: `${r.area}|${r.grade}` })),
-        (k, t) => {
-          const pts = series.get(k);
-          return pts?.length ? valueAt(pts, modelOf[k] || null, t) : null;
-        },
-      );
-      await upsert('estimate_stats', 'id', [{ id: 1, ...stats, updated_at: new Date(t0).toISOString() }]);
+      const areaValue = (k, t) => {
+        const pts = series.get(k);
+        return pts?.length ? valueAt(pts, modelOf[k] || null, t) : null;
+      };
+      const checked = reports.map((r) => ({
+        station: r.station_id, name: r.station_name, brand: r.brand, lat: r.lat, lon: r.lon,
+        grade: r.grade, price: +r.price, at: Date.parse(r.created_at), area: `${r.area}|${r.grade}`,
+      }));
+      const stats = backtest(checked, areaValue);
+      const at = new Date(t0).toISOString();
+      await upsert('estimate_stats', 'id', [{ id: 1, ...stats, updated_at: at }]);
+
+      // 5. Brand gaps, and how close brand-and-neighbourhood estimates would have been.
+      const brands = Object.entries(brandGaps(stationGaps(checked, areaValue))).map(([brand, b]) => ({ brand, ...b, updated_at: at }));
+      await upsert('brand_gaps', 'brand', brands);
+      await db(`brand_gaps?updated_at=lt.${encodeURIComponent(at)}`, { method: 'DELETE' });
+      const pattern = patternBacktest(checked, areaValue);
+      await upsert('estimate_stats', 'id', [{ id: 2, ...pattern, updated_at: at }]);
 
       await setState('averages', t0);
-      return json({ status: 'ok', eia: recent.length, backfilled, derived: derived.length, models: models.length, reports: reports.length, stats, ms: now() - t0 }, 200, cors);
+      return json({ status: 'ok', eia: recent.length, backfilled, derived: derived.length, models: models.length, reports: reports.length, stats, brands: brands.length, pattern, ms: now() - t0 }, 200, cors);
     } catch (e) {
       return json({ status: 'error', error: String(e?.message || e) }, 502, cors);
     }

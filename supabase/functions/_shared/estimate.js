@@ -15,6 +15,14 @@
 //    then (estimateFromReports). Newer reports weigh more. backtest() checks
 //    this against every later report, and the app shows station estimates only
 //    once enough of those checks were close (estimatesReady).
+// 3. Stations nobody has reported. A station sits a fairly steady amount above
+//    or below its area average, and its brand and neighbourhood explain part of
+//    that. stationGaps() turns reports into each station's usual gap; a brand's
+//    gap is the average of its stations' gaps, pulled towards zero when few
+//    stations back it; a neighbourhood's is what is left of nearby stations'
+//    gaps, weighted by distance. patternBacktest() predicts every reported
+//    station from the other stations only, and the app shows these estimates
+//    only once that beats the plain area average closely enough (patternsReady).
 //
 // Prices are in US dollars per gallon; points are [time in ms, value], oldest first.
 
@@ -201,3 +209,155 @@ export function marginFor(ageDays, stats) {
   const b = stats?.buckets?.[bucketOf(ageDays)];
   return b && b.n >= 10 && b.q80 != null ? b.q80 : stats?.q80 ?? null;
 }
+
+// ---------- 3. brand and neighbourhood patterns ----------
+
+export const PATTERN_READY = { minStations: 20, minChecked: 40, maxQ80: 0.2 };
+export const PATTERN_SCALES_KM = [1, 2, 4]; // neighbourhood sizes tried; the best one on the check is used
+const K_BRAND = 2; // a brand's gap is shrunk as if two more of its stations sat at the average
+const K_NEAR = 1; // the same for a neighbourhood, in units of one station right next door
+const NEAR_MAX_KM = 8;
+
+const STOP_WORDS = ['gas', 'station', 'stations', 'fuel', 'fuels', 'petrol', 'service', 'services', 'inc', 'llc', 'the', 'and', 'co', 'mart', 'market', 'food', 'express'];
+
+/** A brand or station name as a key: "Shell", "Shell Gas Station" → "shell"; "7-Eleven" → "7eleven". */
+export function brandKey(name) {
+  const words =
+    String(name || '')
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/['’]/g, '')
+      .match(/[a-z0-9]+/g) || [];
+  return words.filter((w) => !STOP_WORDS.includes(w)).join('').slice(0, 60) || null;
+}
+
+function km(a, b) {
+  const r = Math.PI / 180;
+  const h = Math.sin(((b.lat - a.lat) * r) / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(((b.lon - a.lon) * r) / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+
+/**
+ * Each reported station's usual gap from its area average.
+ * reports: [{ station, brand, name, lat, lon, price, at, area }]; areaValue(area, t) as for backtest.
+ * Returns [{ station, brand, lat, lon, gap, n, checks: [{ price, base }] }].
+ */
+export function stationGaps(reports, areaValue) {
+  const by = new Map();
+  for (const r of reports) {
+    const base = areaValue(r.area, r.at);
+    if (base == null || !(r.price > 0)) continue;
+    let s = by.get(r.station);
+    if (!s) by.set(r.station, (s = { station: r.station, brand: brandKey(r.brand || r.name), lat: r.lat, lon: r.lon, sum: 0, checks: [] }));
+    s.sum += r.price - base;
+    s.checks.push({ price: r.price, base });
+  }
+  return [...by.values()].map(({ sum, ...s }) => ({ ...s, gap: sum / s.checks.length, n: s.checks.length }));
+}
+
+/** Each brand's gap: the sum of its stations' gaps over (stations + K_BRAND). */
+export function brandGaps(stations) {
+  const acc = new Map();
+  for (const s of stations) {
+    if (!s.brand) continue;
+    const a = acc.get(s.brand) || { sum: 0, n: 0 };
+    a.sum += s.gap;
+    a.n++;
+    acc.set(s.brand, a);
+  }
+  return Object.fromEntries([...acc].map(([b, a]) => [b, { gap: round(a.sum / (a.n + K_BRAND)), stations: a.n }]));
+}
+
+/**
+ * How far a station is likely to sit from its area average: its brand's gap
+ * plus its neighbourhood's. point: { lat, lon, brand (a brandKey) }.
+ * brandGap(brand) gives a brand's gap (0 if unknown); skip(station, km) leaves
+ * stations out (the station itself).
+ */
+export function patternOffset(point, stations, brandGap, { scaleKm = 2, skip = () => false } = {}) {
+  const brand = point.brand ? brandGap(point.brand) : 0;
+  let sw = 0;
+  let sv = 0;
+  let near = 0;
+  for (const s of stations) {
+    const d = km(point, s);
+    if (d > NEAR_MAX_KM || skip(s, d)) continue;
+    const w = Math.exp(-((d / scaleKm) ** 2));
+    sw += w;
+    sv += w * (s.gap - (s.brand ? brandGap(s.brand) : 0));
+    if (d <= 2 * scaleKm) near++;
+  }
+  const hood = sv / (sw + K_NEAR);
+  return { offset: brand + hood, brand, hood, near };
+}
+
+/**
+ * How close brand-and-neighbourhood estimates would have been for stations
+ * nobody had reported: each reported station is predicted from the others only,
+ * counting the stations that would get one (another station of their brand, or
+ * one nearby, was reported).
+ * Tries each neighbourhood size and keeps the best. maeUnadjusted is the plain
+ * area average's error on the same reports.
+ */
+export function patternBacktest(reports, areaValue, scales = PATTERN_SCALES_KM) {
+  const stations = stationGaps(reports, areaValue);
+  const tot = new Map();
+  for (const s of stations) {
+    if (!s.brand) continue;
+    const a = tot.get(s.brand) || { sum: 0, n: 0 };
+    a.sum += s.gap;
+    a.n++;
+    tot.set(s.brand, a);
+  }
+  let best = null;
+  for (const scaleKm of scales) {
+    const errs = [];
+    const base = [];
+    const stationsChecked = [];
+    for (const s of stations) {
+      // Brand gaps without this station.
+      const brandGap = (b) => {
+        const a = tot.get(b);
+        if (!a) return 0;
+        const own = b === s.brand;
+        const n = a.n - (own ? 1 : 0);
+        return n > 0 ? (a.sum - (own ? s.gap : 0)) / (n + K_BRAND) : 0;
+      };
+      const { offset, near } = patternOffset(s, stations, brandGap, { scaleKm, skip: (o) => o.station === s.station });
+      // Only stations the app would show an estimate for: some other station of its brand, or one nearby.
+      const sameBrand = s.brand ? (tot.get(s.brand)?.n || 0) - 1 : 0;
+      if (!sameBrand && !near) continue;
+      stationsChecked.push(s.station);
+      for (const c of s.checks) {
+        errs.push(c.price - (c.base + offset));
+        base.push(c.price - c.base);
+      }
+    }
+    if (!errs.length) {
+      best ||= { n: 0, stations: 0, mae: null, q80: null, bias: null, maeUnadjusted: null, params: null };
+      continue;
+    }
+    const abs = errs.map(Math.abs);
+    const r = {
+      n: errs.length,
+      stations: new Set(stationsChecked).size,
+      mae: round(mean(abs)),
+      q80: round(quantile(abs, 0.8)),
+      bias: round(mean(errs)),
+      maeUnadjusted: round(mean(base.map(Math.abs))),
+      params: { scaleKm },
+    };
+    if (!best?.n || r.mae < best.mae) best = r;
+  }
+  return best;
+}
+
+/** Whether brand-and-neighbourhood estimates are close enough to show. */
+export const patternsReady = (stats) =>
+  !!stats &&
+  stats.stations >= PATTERN_READY.minStations &&
+  stats.n >= PATTERN_READY.minChecked &&
+  stats.q80 != null &&
+  stats.q80 <= PATTERN_READY.maxQ80 &&
+  stats.mae < stats.maeUnadjusted;

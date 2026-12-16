@@ -7,7 +7,7 @@
 // function.
 
 import { PRODUCTS, areasFor, areaName } from './areas.js';
-import { nowcast, valueAt, periodTime, estimateFromReports, marginFor, DAY } from './estimate.js';
+import { nowcast, valueAt, periodTime, estimateFromReports, marginFor, stationGaps, patternOffset, brandKey, DAY } from './estimate.js';
 
 export { areasFor };
 
@@ -75,6 +75,41 @@ export function stationEstimates(history, inputs, at = Date.now()) {
     if (Object.keys(est).length) out.push({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, est });
   }
   return out;
+}
+
+/** areaValue('area|grade', t) over every series in the inputs. */
+export function areaValueAll(inputs) {
+  const fns = {};
+  return (key, t) => {
+    const [code, grade] = key.split('|');
+    return (fns[grade] ||= areaValueFn(inputs, grade))(code, t);
+  };
+}
+
+/**
+ * For each station, how far it is likely to sit from the area average, from
+ * its brand's gap (inputs.brands, learned from every reported station) and the
+ * gaps of reported stations near it (history). Its own reports are left out,
+ * as in the check that switches these estimates on.
+ * Returns the stations with s.pattern = { offset, brand, hood, near, brandStations }.
+ */
+export function stationPatterns(stations, history, inputs) {
+  const usable = (history || []).filter((r) => r.unit === 'gal' && r.currency === 'USD' && r.area && PRODUCTS[r.grade]);
+  const gaps = stationGaps(
+    usable.map((r) => ({ ...r, area: `${r.area}|${r.grade}` })),
+    areaValueAll(inputs),
+  );
+  const brandGap = (b) => inputs?.brands?.[b]?.gap ?? 0;
+  const scaleKm = inputs?.pattern?.params?.scaleKm || 2;
+  return stations.map((s) => {
+    const brand = brandKey(s.brand || s.name);
+    const ids = new Set([s.id, ...(s.aliases || [])]);
+    const p = patternOffset({ lat: s.lat, lon: s.lon, brand }, gaps, brandGap, {
+      scaleKm,
+      skip: (g, d) => ids.has(g.station) || d < 0.03,
+    });
+    return { ...s, pattern: { ...p, brandStations: (brand && inputs?.brands?.[brand]?.stations) || 0 } };
+  });
 }
 
 /**

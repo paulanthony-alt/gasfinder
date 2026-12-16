@@ -9,8 +9,8 @@ import { fetchStations, searchPlace, reversePlace } from './stations.js';
 import { fetchPrices, mergeStations, applyReports, applyShared, applyEstimates, coverageFor, SOURCE_LABEL } from './prices.js';
 import { fetchShared, shareReport, sharedEnabled, eiaProxy, fetchEstimateInputs, fetchStationHistory } from './shared.js';
 import { DEMO_PLACE, demoStations, DEMO_AVERAGES } from './demo.js';
-import { fetchAverages, areasFor, averagesFromInputs, areaValueFn, stationEstimates } from './averages.js';
-import { estimatesReady, READY } from './estimate.js';
+import { fetchAverages, areasFor, averagesFromInputs, areaValueFn, stationEstimates, stationPatterns } from './averages.js';
+import { estimatesReady, patternsReady, READY } from './estimate.js';
 import { parsePrice, checkPrices } from './entry.js';
 import { GOOGLE } from './config.js';
 import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
@@ -95,6 +95,18 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     return then == null || now == null ? null : now - then;
   }
 
+  /** "Estimate: 6¢ below the area average, from 4 reported Mobil stations and 3 reported stations nearby · likely …" */
+  function patternText(r) {
+    const e = r.est;
+    const why = [];
+    if (e.brandStations) why.push(`${e.brandStations} reported ${r.s.brand || r.s.name} station${e.brandStations > 1 ? 's' : ''}`);
+    if (e.near) why.push(`${e.near} reported station${e.near > 1 ? 's' : ''} nearby`);
+    const off = e.offset;
+    const amt = volUnit() === 'gal' ? `${Math.round(Math.abs(off) * 100)}¢` : money(Math.abs(convertPrice(off, 'gal', volUnit())), 'USD', 2);
+    const rel = Math.abs(off) < 0.005 ? 'about the area average' : `${amt} ${off < 0 ? 'below' : 'above'} the area average`;
+    return `Estimate: ${rel}${why.length ? `, from ${why.join(' and ')}` : ''} · likely ${range(e.low, e.high, e.currency)}`;
+  }
+
   /** "$3.41–$3.57" */
   const range = (lo, hi, currency) => `${money(lo, currency, 2)}–${money(hi, currency, 2)}`;
 
@@ -104,6 +116,19 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     if (abs < 0.005) return 'right at';
     const amt = currency === 'USD' && volUnit() === 'gal' ? `${Math.round(abs * 100)}¢` : money(abs, currency, 2);
     return `${amt} ${d < 0 ? 'below' : 'above'}`;
+  }
+
+  /**
+   * A station nobody has reported: today's area average plus its brand's and
+   * neighbourhood's usual gap, with the range that covered 80% of the checks.
+   */
+  function patternEstimate(s, grade) {
+    const a = state.averages[grade];
+    const q = state.inputs?.pattern?.q80;
+    if (!s.pattern || !a || q == null || !patternsReady(state.inputs.pattern)) return null;
+    if (!s.pattern.brandStations && !s.pattern.near) return null; // nothing to go on but the average itself
+    const value = a.value + s.pattern.offset;
+    return { kind: 'pattern', value, low: value - q, high: value + q, ...s.pattern };
   }
 
   // ---------- derived rows ----------
@@ -122,7 +147,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
         const p = s.prices[grade];
         const price = p ? convertPrice(p.value, p.unit, vu) : null;
         // An estimate only where there is no price; it is never used as one.
-        const e = price == null ? s.est?.[grade] : null;
+        const e = price == null ? s.est?.[grade] || patternEstimate(s, grade) : null;
         const c = (v) => (v == null ? null : convertPrice(v, 'gal', vu));
         const est = e ? { ...e, value: c(e.value), low: c(e.low), high: c(e.high), currency: 'USD' } : null;
         const cost = price != null || est ? tripCost({ price: price ?? est.value, fill, roadKm: drive.roadKm, kmPerUnit }) : null;
@@ -289,7 +314,10 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
   /** Whether station estimates are on here, and if not, why. */
   function estimateHint() {
     if (state.demo || state.place?.country !== 'us' || !state.inputs) return '';
-    if (state.stats?.estimated) return ' Prices marked ≈ are estimates from older shared reports, moved with the area average since. They are never ranked as the cheapest.';
+    if (state.stats?.estimated)
+      return state.rows.some((r) => r.est?.kind === 'pattern')
+        ? ' Prices marked ≈ are estimates: from a station’s older shared reports, or from what its brand and nearby stations usually charge against the area average. They are never ranked as the cheapest.'
+        : ' Prices marked ≈ are estimates from older shared reports, moved with the area average since. They are never ranked as the cheapest.';
     const n = state.inputs.stats?.n || 0;
     if (estimatesReady(state.inputs.stats)) return '';
     return n < READY.minChecked
@@ -342,9 +370,11 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
         const src = p
           ? `${SOURCE_LABEL[p.source] || p.source}${p.at ? ` · ${timeAgo(p.at)}` : ''}${p.count > 1 ? ` · ${p.count} reports today` : ''}${
               move != null && Math.abs(move) >= 0.01 ? ` · area average ${move < 0 ? 'down' : 'up'} ${Math.round(Math.abs(move) * 100)}¢ since` : ''}`
-          : est
-            ? `Estimate from ${est.n} shared report${est.n > 1 ? 's' : ''}, newest ${timeAgo(est.newest)}, moved with the area average${est.low != null ? ` · likely ${range(est.low, est.high, est.currency)}` : ''}`
-            : '';
+          : est?.kind === 'pattern'
+            ? patternText(r)
+            : est
+              ? `Estimate from ${est.n} shared report${est.n > 1 ? 's' : ''}, newest ${timeAgo(est.newest)}, moved with the area average${est.low != null ? ` · likely ${range(est.low, est.high, est.currency)}` : ''}`
+              : '';
         const dest = `${s.lat.toFixed(6)},${s.lon.toFixed(6)}`;
         const tags = [
           s.id === cheapestId ? '<span class="tag hot">Cheapest</span>' : '',
@@ -482,10 +512,17 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     }
   }
 
-  /** Station estimates around a place, once checks against later reports show they are close enough. */
+  /**
+   * Station estimates around a place, once checks against later reports show
+   * they are close enough: from a station's own older reports (phase 2), and
+   * the shared report history that brand and neighbourhood patterns use (phase 3).
+   */
   async function loadEstimates(place, inputs) {
-    if (!inputs || !estimatesReady(inputs.stats)) return [];
-    const history = await fetchStationHistory(place, state.settings.radiusKm);
+    const own = !!inputs && estimatesReady(inputs.stats);
+    const patterns = !!inputs && patternsReady(inputs.pattern);
+    if (!own && !patterns) return { list: [], history: null };
+    // A little wider than the search, so stations at the edge have neighbours.
+    const history = await fetchStationHistory(place, state.settings.radiusKm + 8);
     // Reports compared with an area this place doesn't use need that area's series too.
     const missing = [...new Set(history.map((r) => r.area))].filter((a) => a && !inputs.series?.[a]);
     if (missing.length) {
@@ -495,7 +532,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
         inputs.models = { ...inputs.models, ...more.models };
       }
     }
-    return stationEstimates(history, inputs);
+    return { list: own ? stationEstimates(history, inputs) : [], history: patterns ? history : null };
   }
 
   async function load(place, { demo = false } = {}) {
@@ -535,7 +572,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
           .then(({ inputs }) => loadEstimates(place, inputs))
           .catch((e) => {
             toast(`Estimates unavailable: ${e.message}`);
-            return [];
+            return { list: [], history: null };
           });
         const [pr, avg, shared, ests] = await Promise.all([
           fetchPrices(place, state.settings.radiusKm, place.country, state.settings, { googleMap: view?.kind === 'google' }),
@@ -551,7 +588,8 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
         state.averages = avg.averages;
         state.inputs = avg.inputs;
         state.sharedOn = !!shared;
-        state.stations = applyEstimates(applyShared(mergeStations(osm, pr.stations), shared || []), ests);
+        const merged = applyEstimates(applyShared(mergeStations(osm, pr.stations), shared || []), ests.list);
+        state.stations = ests.history ? stationPatterns(merged, ests.history, avg.inputs) : merged;
         state.providers = pr.providers;
         if (pr.errors.length) toast(`Price feed unavailable: ${pr.errors[0]}`);
         else if (pr.notes.length) toast(pr.notes[0]);

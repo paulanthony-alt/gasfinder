@@ -263,10 +263,17 @@ test('sync-averages: fetches, derives, models, checks and records; then rests fi
     if (path.startsWith('rpc/area_series')) return jsonRes([{ area: 'SNY', grade: 'regular', periods: snyLong.map((p) => p[0]), vals: snyLong.map((p) => p[1]) }]);
     if (path.startsWith('price_reports?')) {
       assert.match(path, /area=not\.is\.null/);
+      assert.match(path, /select=station_id,station_name,brand,lat,lon,/);
+      const r = (station_id, brand, lat, price, days) => ({ station_id, station_name: brand, brand, lat, lon: -73.5, grade: 'regular', price, created_at: new Date(now - days * DAY).toISOString(), area: 'SNY' });
       return jsonRes([
-        { station_id: 'osm:1', grade: 'regular', price: '3.50', created_at: new Date(now - 20 * DAY).toISOString(), area: 'SNY' },
-        { station_id: 'osm:1', grade: 'regular', price: '3.45', created_at: new Date(now - 5 * DAY).toISOString(), area: 'SNY' },
+        r('osm:1', 'Shell', 41, '3.50', 20),
+        r('osm:1', 'Shell', 41, '3.45', 5),
+        r('osm:2', 'Shell', 41.01, '3.40', 4),
       ]);
+    }
+    if (init.method === 'DELETE') {
+      (writes.deleted ||= []).push(path);
+      return new Response(null, { status: 204 });
     }
     if (init.method === 'POST') {
       const table = path.split('?')[0];
@@ -287,7 +294,11 @@ test('sync-averages: fetches, derives, models, checks and records; then rests fi
   const derived = writes.area_prices.filter((r) => r.source === 'derived');
   assert.ok(derived.length > 0 && derived.every((r) => r.area === 'NY-nassau'));
   assert.ok(writes.area_models.some((m) => m.area === 'SNY' && m.grade === 'regular' && m.q80 > 0));
-  assert.deepEqual(writes.estimate_stats.map((s) => [s.id, s.n]), [[1, 1]]);
+  assert.deepEqual(writes.estimate_stats.map((s) => [s.id, s.n]), [[1, 1], [2, 3]]); // 2: each Shell predicted from the other
+  assert.equal(writes.estimate_stats[1].stations, 2);
+  assert.deepEqual(writes.brand_gaps.map((b) => [b.brand, b.stations]), [['shell', 2]]);
+  assert.match(writes.deleted[0], /^brand_gaps\?updated_at=lt\./); // brands no longer reported are dropped
+  assert.equal(body.brands, 1);
   const states = Object.fromEntries(writes.sync_state.map((s) => [s.key, s]));
   assert.equal(states.eia_backfill.value, '2019-01-01'); // one more year, stopping at the oldest date
   assert.ok(states.averages);

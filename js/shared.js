@@ -136,6 +136,7 @@ export async function fetchStationHistory(place, radiusKm) {
     currency: r.currency,
     at: Date.parse(r.reported_at),
     area: r.area,
+    brand: r.brand,
   }));
 }
 
@@ -158,6 +159,8 @@ export async function shareReport({ station, grade, value, unit, currency, area 
     device_id: deviceId(),
   };
   if (area) row.area = area;
+  // The brand from OpenStreetMap, for brand patterns (estimates for unreported stations).
+  if (station.brand) row.brand = String(station.brand).slice(0, 60);
   try {
     await call('price_reports', row, { minimal: true });
     return 'shared';
