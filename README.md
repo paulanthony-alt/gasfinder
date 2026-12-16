@@ -60,7 +60,7 @@ npm start
 
 Then open http://localhost:8080. Any static server works too, e.g. `python3 -m http.server 8080`.
 
-To put it online, publish the folder on any static host (GitHub Pages, Netlify, Cloudflare Pages).
+It is published with GitHub Pages at https://paulanthony-alt.github.io/gasfinder/ . The workflow in `.github/workflows/pages.yml` runs the tests and deploys on every push. One-time setup: in the repository's **Settings → Pages**, set **Source** to **GitHub Actions**. Any other static host (Netlify, Cloudflare Pages) works too.
 
 ## Tests
 
