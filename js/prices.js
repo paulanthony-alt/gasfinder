@@ -4,11 +4,12 @@
 // Coverage depends on where open price data exists:
 //   France   – government open data, no key needed
 //   Germany  – Tankerkönig (free API key, entered in Settings)
-//   Anywhere – prices you report yourself, saved on this device
-// Other countries (including the US) publish no free station-level price feed,
-// so there the app relies on your own reports.
+//   US       – Google Maps prices, within Google's free monthly allowance,
+//              when this copy of the app is set up for it (see README)
+//   Anywhere – prices people report, shared or saved on this device
 
 import { haversineKm } from './geo.js';
+import { fetchGooglePrices } from './shared.js';
 
 const MATCH_KM = 0.12; // a provider station within 120 m is the same station
 
@@ -86,11 +87,32 @@ const germany = {
   },
 };
 
-export const PROVIDERS = [france, germany];
+// Google's prices may only be shown on a Google map, so this runs only while
+// the app shows one (opts.googleMap). Its stations only add prices to the
+// OpenStreetMap stations (matchOnly): Google's own place data isn't kept.
+const NOTE = {
+  daily: 'Google prices are paused until tomorrow, to stay inside the free allowance.',
+  device: 'You’ve used today’s Google price lookups on this device. They come back tomorrow.',
+  monthly: 'Google prices are paused until next month, to stay inside the free allowance.',
+};
+const google = {
+  id: 'google',
+  name: 'Google Maps',
+  covers: (country, settings, opts) => country === 'us' && !!opts.googleMap,
+  async fetch(where, radiusKm) {
+    const { status, stations } = await fetchGooglePrices(where, radiusKm);
+    if (status === 'off') return { stations: [], silent: true };
+    if (status === 'error') throw new Error('Google prices are unavailable right now');
+    return { stations: stations.map((s) => ({ ...s, matchOnly: true })), note: NOTE[status] };
+  },
+};
+
+export const PROVIDERS = [france, germany, google];
 
 export const SOURCE_LABEL = {
   fr: 'Gov. open data',
   de: 'Tankerkönig',
+  google: 'Google Maps',
   you: 'Your report',
   shared: 'Shared report',
   demo: 'Sample',
@@ -101,28 +123,33 @@ function clean(o) {
   return o;
 }
 
+const words = (s) => new Set(String(`${s.name || ''} ${s.brand || ''}`).toLowerCase().match(/[a-z0-9]{3,}/g) || []);
+const sameName = (a, b) => {
+  const wa = words(a);
+  for (const w of words(b)) if (wa.has(w) && !['gas', 'station', 'fuel', 'the'].includes(w)) return true;
+  return false;
+};
+
 /**
- * Attach provider prices to OSM stations. A provider station that matches no
- * OSM station (within MATCH_KM) is added as its own station.
+ * Attach provider prices to OSM stations: the nearest station within MATCH_KM,
+ * preferring one whose name or brand matches (two stations often face each
+ * other across a road). A provider station that matches no OSM station is
+ * added as its own station, unless it is marked matchOnly.
  */
 export function mergeStations(osm, providerStations) {
   const out = osm.map((s) => ({ ...s, prices: { ...s.prices } }));
   for (const ps of providerStations) {
-    let best = null;
-    let bestKm = MATCH_KM;
-    for (const s of out) {
-      const d = haversineKm(s, ps);
-      if (d < bestKm) {
-        best = s;
-        bestKm = d;
-      }
-    }
+    const near = out
+      .map((s) => [s, haversineKm(s, ps)])
+      .filter(([, d]) => d < MATCH_KM)
+      .sort((a, b) => a[1] - b[1]);
+    const best = (near.find(([s]) => sameName(s, ps)) || near[0])?.[0];
     if (best) {
       Object.assign(best.prices, ps.prices);
-      if (!best.address && ps.address) best.address = ps.address;
+      if (!best.address && ps.address && !ps.matchOnly) best.address = ps.address;
       if (ps.open !== undefined) best.open = ps.open;
       best.aliases = [...(best.aliases || []), ps.id];
-    } else {
+    } else if (!ps.matchOnly) {
       out.push({ brand: '', hours: '', ...ps });
     }
   }
@@ -143,20 +170,26 @@ export function applyReports(stations, reports) {
   });
 }
 
-/** Load prices from every provider that covers this country. Never throws. */
-export async function fetchPrices(where, radiusKm, country, settings) {
-  const active = PROVIDERS.filter((p) => p.covers(country, settings));
+/**
+ * Load prices from every provider that covers this country. Never throws.
+ * A provider returns a list of stations, or { stations, note, silent }.
+ */
+export async function fetchPrices(where, radiusKm, country, settings, opts = {}) {
+  const active = PROVIDERS.filter((p) => p.covers(country, settings, opts));
   const results = await Promise.allSettled(active.map((p) => p.fetch(where, radiusKm, settings)));
   const stations = [];
   const providers = [];
   const errors = [];
+  const notes = [];
   results.forEach((r, i) => {
     if (r.status === 'fulfilled') {
-      stations.push(...r.value);
-      providers.push(active[i].name);
+      const v = Array.isArray(r.value) ? { stations: r.value } : r.value;
+      stations.push(...v.stations);
+      if (v.note) notes.push(v.note);
+      if (!v.silent && !v.note) providers.push(active[i].name);
     } else errors.push(`${active[i].name}: ${r.reason?.message || 'failed'}`);
   });
-  return { stations, providers, errors };
+  return { stations, providers, errors, notes };
 }
 
 /** Whether live prices could exist for this country, for the status line. */

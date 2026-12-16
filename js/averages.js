@@ -74,8 +74,13 @@ function cleanArea(name, code) {
   return n.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-/** Weekly averages for a US place. Cached for 12 hours. */
-export async function fetchAverages(place, state, apiKey) {
+/**
+ * Weekly averages for a US place. Cached for 12 hours.
+ * from: { apiKey } to ask EIA directly with your own key, or
+ *       { proxy: { url, headers } } to go through the app's eia edge function.
+ * Resolves to {} when the edge function has no EIA key set up.
+ */
+export async function fetchAverages(place, state, from) {
   const areas = areasFor(place, state);
   const key = `gf.eia.${areas.join(',')}`;
   try {
@@ -84,7 +89,7 @@ export async function fetchAverages(place, state, apiKey) {
   } catch {
     /* ignore */
   }
-  const q = new URLSearchParams({ api_key: apiKey, frequency: 'weekly', 'data[0]': 'value', 'sort[0][column]': 'period', 'sort[0][direction]': 'desc', length: '200' });
+  const q = new URLSearchParams({ frequency: 'weekly', 'data[0]': 'value', 'sort[0][column]': 'period', 'sort[0][direction]': 'desc', length: '200' });
   for (const a of areas) q.append('facets[duoarea][]', a);
   for (const p of Object.values(PRODUCTS)) q.append('facets[product][]', p);
   // Only the last few weeks are needed.
@@ -94,8 +99,15 @@ export async function fetchAverages(place, state, apiKey) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 15000);
   try {
-    const res = await fetch(`https://api.eia.gov/v2/petroleum/pri/gnd/data/?${q}`, { signal: ctl.signal });
-    if (res.status === 403 || res.status === 401) throw new Error('the EIA API key was refused');
+    let res;
+    if (from.apiKey) {
+      q.set('api_key', from.apiKey);
+      res = await fetch(`https://api.eia.gov/v2/petroleum/pri/gnd/data/?${q}`, { signal: ctl.signal });
+      if (res.status === 403 || res.status === 401) throw new Error('the EIA API key was refused');
+    } else {
+      res = await fetch(`${from.proxy.url}?${q}`, { signal: ctl.signal, headers: from.proxy.headers });
+      if (res.status === 503) return {}; // not set up on the server
+    }
     if (!res.ok) throw new Error(`EIA answered ${res.status}`);
     const json = await res.json();
     const data = pickAverages(json.response?.data || [], areas);

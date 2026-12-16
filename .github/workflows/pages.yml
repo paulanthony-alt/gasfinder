@@ -28,6 +28,10 @@ jobs:
           mkdir _site
           cp -r index.html manifest.webmanifest sw.js og.png css js icons _site/
           touch _site/.nojekyll
+      - name: Add the Google Maps browser key, if one is set
+        env:
+          GOOGLE_MAPS_BROWSER_KEY: ${{ secrets.GOOGLE_MAPS_BROWSER_KEY }}
+        run: node scripts/inject-keys.mjs _site/js/config.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

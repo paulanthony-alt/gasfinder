@@ -7,9 +7,11 @@ import {
 } from './store.js';
 import { fetchStations, searchPlace, reversePlace } from './stations.js';
 import { fetchPrices, mergeStations, applyReports, applyShared, coverageFor, SOURCE_LABEL } from './prices.js';
-import { fetchShared, shareReport, sharedEnabled } from './shared.js';
+import { fetchShared, shareReport, sharedEnabled, eiaProxy } from './shared.js';
 import { DEMO_PLACE, demoStations, DEMO_AVERAGES } from './demo.js';
 import { fetchAverages } from './averages.js';
+import { GOOGLE } from './config.js';
+import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
 
 {
   const $ = (s) => document.querySelector(s);
@@ -189,9 +191,11 @@ import { fetchAverages } from './averages.js';
     const cov = coverageFor(c, state.settings);
     if (cov === 'needs-key') return 'Add a free Tankerkönig API key in Settings for live German prices, or tap a station to enter the price you see.';
     if (cov === 'live') return 'The live feed has no price for this grade here. Tap a station to add one.';
+    if (state.providers.includes('Google Maps'))
+      return 'Google Maps has no price for this grade at these stations right now, and nobody has shared one in the last 7 days. Tap “Add price” on a station to share the price you see.';
     if (state.sharedOn)
       return 'Nobody has shared a price here in the last 7 days. Tap “Add price” on a station to share the price you see with everyone using Gasfinder.';
-    if (c === 'us' && !state.settings.eiaKey)
+    if (c === 'us' && !state.settings.eiaKey && !Object.keys(state.averages).length)
       return 'US stations don’t publish prices openly. Tap “Add price” on a station to save the price you see; it then ranks here. For your area’s weekly average price, add a free EIA API key in Settings.';
     if (c === 'us') return 'US stations don’t publish prices openly. Tap “Add price” on a station to save the price you see; it then ranks here.';
     return 'There is no free live price feed for this area. Tap “Add price” on a station to save the price you see; it then ranks here.';
@@ -268,69 +272,66 @@ import { fetchAverages } from './averages.js';
   }
 
   // ---------- map ----------
-  let map = null;
-  let markers = new Map();
-  let meMarker = null;
-  let radiusCircle = null;
+  // Google Maps when this copy has a browser key (needed for Google's prices),
+  // otherwise Leaflet with OpenStreetMap tiles. See js/mapview.js.
+  let view = null;
+  const noGoogle = () => sessionStorage.getItem('gf.noGoogleMap') === '1';
+  const mapReady = loadGoogleMaps(noGoogle() ? '' : GOOGLE.mapsKey).then((ok) => {
+    view = ok && !noGoogle() ? googleView($('#map')) : window.L ? leafletView($('#map')) : null;
+    if (state.place && !state.loading) {
+      renderMap();
+      fitMap();
+    }
+    return view;
+  });
 
-  function ensureMap() {
-    if (map || !window.L) return map;
-    map = L.map('map', { zoomControl: false, attributionControl: true }).setView([39.5, -98.35], 4);
-    L.control.zoom({ position: 'bottomright' }).addTo(map);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    }).addTo(map);
-    return map;
-  }
+  // Google calls this when it refuses the key (wrong site, API not enabled…).
+  // Fall back to OpenStreetMap, and reload without Google's prices.
+  window.gm_authFailure = () => {
+    sessionStorage.setItem('gf.noGoogleMap', '1');
+    if (view?.kind !== 'google') return;
+    view.destroy();
+    view = window.L ? leafletView($('#map')) : null;
+    toast('Google Maps refused this site’s key, so Google prices are off.');
+    if (state.place && !state.demo) load(state.place);
+    else if (state.place) {
+      renderMap();
+      fitMap();
+    }
+  };
 
   function renderMap() {
-    if (!ensureMap() || !state.place) return;
-    markers.forEach((m) => m.remove());
-    markers = new Map();
-    const { lat, lon } = state.place;
-    meMarker?.remove();
-    radiusCircle?.remove();
-    if (!state.place.anchor) meMarker = L.marker([lat, lon], {
-      icon: L.divIcon({ className: 'me', html: '<span></span>', iconSize: [22, 22] }),
-      keyboard: false, interactive: false, zIndexOffset: 1000,
-    }).addTo(map);
-    radiusCircle = L.circle([lat, lon], { radius: state.settings.radiusKm * 1000, className: 'radius-ring', interactive: false }).addTo(map);
-
+    if (!view || !state.place) return;
     const cheapestId = state.stats?.cheapest?.s.id;
-    for (const r of state.rows) {
+    const pins = state.rows.map((r) => {
       const cls = ['pin', r.price == null ? 'none' : '', r.s.id === cheapestId ? 'hot' : '', r.s.id === state.selected ? 'sel' : ''].join(' ');
       const label = r.price == null ? '·' : esc(money(r.price, r.currency, r.price < 10 ? 2 : 0));
-      const m = L.marker([r.s.lat, r.s.lon], {
-        icon: L.divIcon({ className: '', html: `<span class="${cls}">${label}</span>`, iconSize: null }),
-        title: r.s.name,
-        riseOnHover: true,
-        zIndexOffset: r.s.id === cheapestId ? 500 : r.price == null ? -100 : 0,
-      }).addTo(map);
-      m.on('click', () => select(r.s.id, { scroll: true }));
-      markers.set(r.s.id, m);
-    }
+      return {
+        id: r.s.id, lat: r.s.lat, lon: r.s.lon, title: r.s.name,
+        html: `<span class="${cls}">${label}</span>`,
+        z: r.s.id === state.selected ? 2000 : r.s.id === cheapestId ? 500 : r.price == null ? -100 : 0,
+      };
+    });
+    view.draw({
+      center: state.place,
+      me: !state.place.anchor,
+      radiusM: state.settings.radiusKm * 1000,
+      pins,
+      onPick: (id) => select(id, { scroll: true }),
+    });
     $('#recenter').hidden = false;
   }
 
   function fitMap() {
-    if (!map || !state.place) return;
-    map.invalidateSize();
-    const pts = [[state.place.lat, state.place.lon], ...state.rows.slice(0, 12).map((r) => [r.s.lat, r.s.lon])];
-    if (pts.length > 1) map.fitBounds(pts, { padding: [36, 36], maxZoom: 15 });
-    else map.setView(pts[0], 13);
+    if (!view || !state.place) return;
+    view.fit([[state.place.lat, state.place.lon], ...state.rows.slice(0, 12).map((r) => [r.s.lat, r.s.lon])]);
   }
 
   function select(id, { scroll = false, fly = true } = {}) {
     state.selected = id;
     document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
     document.querySelectorAll('.pin.sel').forEach((p) => p.classList.remove('sel'));
-    const m = markers.get(id);
-    if (m) {
-      m.getElement()?.querySelector('.pin')?.classList.add('sel');
-      m.setZIndexOffset(2000);
-      if (fly) map.flyTo(m.getLatLng(), Math.max(map.getZoom(), 14), { duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 0.6 });
-    }
+    view?.select(id, fly);
     if (scroll) document.querySelector(`.card[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
@@ -344,8 +345,8 @@ import { fetchAverages } from './averages.js';
     renderSkeleton();
     renderStatus('Finding gas stations…');
     render();
-    ensureMap()?.invalidateSize();
-    map?.setView([place.lat, place.lon], 13);
+    view?.resize();
+    view?.view(place.lat, place.lon, 13);
 
     try {
       state.averages = {};
@@ -361,11 +362,12 @@ import { fetchAverages } from './averages.js';
         ]);
         if (rev) Object.assign(place, { label: place.label || rev.label, country: rev.country, region: rev.region });
         renderStatus('Checking prices…');
-        const wantAvg = place.country === 'us' && state.settings.eiaKey;
+        await mapReady; // Google's prices are only fetched for a Google map
+        const avgFrom = state.settings.eiaKey ? { apiKey: state.settings.eiaKey } : eiaProxy() && { proxy: eiaProxy() };
         const [pr, avg, shared] = await Promise.all([
-          fetchPrices(place, state.settings.radiusKm, place.country, state.settings),
-          wantAvg
-            ? fetchAverages(place, place.region, state.settings.eiaKey).catch((e) => {
+          fetchPrices(place, state.settings.radiusKm, place.country, state.settings, { googleMap: view?.kind === 'google' }),
+          place.country === 'us' && avgFrom
+            ? fetchAverages(place, place.region, avgFrom).catch((e) => {
                 toast(`Area averages unavailable: ${e.message}`);
                 return {};
               })
@@ -382,6 +384,7 @@ import { fetchAverages } from './averages.js';
         state.stations = applyShared(mergeStations(osm, pr.stations), shared || []);
         state.providers = pr.providers;
         if (pr.errors.length) toast(`Price feed unavailable: ${pr.errors[0]}`);
+        else if (pr.notes.length) toast(pr.notes[0]);
       }
       state.loading = false;
       render();
@@ -431,7 +434,8 @@ import { fetchAverages } from './averages.js';
     $('#report-grade-label').textContent = `${grade.label} price`;
     $('#report-currency').textContent = priceParts(1, currency).sym;
     $('#report-unit').textContent = `/${volUnit()}`;
-    $('#report-value').value = r.price != null ? r.price.toFixed(3) : '';
+    // Google's prices are shown, never copied into a report.
+    $('#report-value').value = r.price != null && r.p?.source !== 'google' ? r.price.toFixed(3) : '';
     $('#report-clear').hidden = !state.reports[id]?.[state.settings.grade];
     $('#report').dataset.currency = currency;
     $('#report-note').textContent = sharing()
@@ -516,8 +520,9 @@ import { fetchAverages } from './averages.js';
     if (!r) return;
     const grade = GRADES.find((g) => g.id === state.settings.grade).label;
     const where = r.s.address ? ` (${r.s.address})` : '';
+    // Google's prices stay in the app: the link opens it, where they show.
     const text =
-      r.price != null
+      r.price != null && r.p?.source !== 'google'
         ? `${grade} gas is ${money(r.price, r.currency, 3)}/${volUnit()} at ${r.s.name}${where}.`
         : `Gas station: ${r.s.name}${where}.`;
     share({ title: `${r.s.name} on Gasfinder`, text, url: stationLink(r.s) });
@@ -598,7 +603,6 @@ import { fetchAverages } from './averages.js';
 
   // ---------- start ----------
   render();
-  ensureMap();
   const params = new URLSearchParams(location.search);
   const linkLat = parseFloat(params.get('lat'));
   const linkLon = parseFloat(params.get('lon'));

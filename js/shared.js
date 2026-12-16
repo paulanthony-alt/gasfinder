@@ -20,16 +20,18 @@ function deviceId() {
   }
 }
 
-async function call(path, body, { minimal = false } = {}) {
+const base = () => SHARED.url.replace(/\/$/, '');
+const authHeaders = () => ({ apikey: SHARED.anonKey, Authorization: `Bearer ${SHARED.anonKey}` });
+
+async function call(path, body, { minimal = false, api = 'rest/v1', timeoutMs = 12000 } = {}) {
   const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 12000);
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const res = await fetch(`${SHARED.url.replace(/\/$/, '')}/rest/v1/${path}`, {
+    const res = await fetch(`${base()}/${api}/${path}`, {
       method: 'POST',
       signal: ctl.signal,
       headers: {
-        apikey: SHARED.anonKey,
-        Authorization: `Bearer ${SHARED.anonKey}`,
+        ...authHeaders(),
         'Content-Type': 'application/json',
         ...(minimal ? { Prefer: 'return=minimal' } : {}),
       },
@@ -39,7 +41,7 @@ async function call(path, body, { minimal = false } = {}) {
       let msg = `server answered ${res.status}`;
       try {
         const j = await res.json();
-        if (j.message) msg = j.message;
+        if (j.message || j.error) msg = j.message || j.error;
       } catch {
         /* ignore */
       }
@@ -92,6 +94,22 @@ export async function fetchShared(place, radiusKm) {
   const rows = await call('rpc/prices_near', bbox(place, Math.min(radiusKm * 1.1, 25 * KM_PER_MI)));
   return toStations(rows || []);
 }
+
+/**
+ * Google's current prices near a place, through the google-prices edge function
+ * (it holds the Google key and keeps use inside Google's free allowance).
+ * Returns { status, stations }: status is 'ok', 'off' (no key set up), or
+ * 'daily' / 'monthly' / 'device' when a free-allowance cap is reached.
+ */
+export async function fetchGooglePrices(place, radiusKm) {
+  if (!sharedEnabled()) return { status: 'off', stations: [] };
+  const body = { lat: place.lat, lon: place.lon, radiusKm: Math.min(radiusKm, 50), device: deviceId() };
+  const r = await call('google-prices', body, { api: 'functions/v1', timeoutMs: 15000 });
+  return { status: r?.status || 'error', stations: Array.isArray(r?.stations) ? r.stations : [] };
+}
+
+/** Where to read EIA averages without a key of your own: the eia edge function. */
+export const eiaProxy = () => (sharedEnabled() ? { url: `${base()}/functions/v1/eia`, headers: authHeaders() } : null);
 
 /** Share one report. Failed sends wait in a queue and retry on the next load. */
 export async function shareReport({ station, grade, value, unit, currency }) {

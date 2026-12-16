@@ -19,10 +19,13 @@ Station-level fuel prices are published as free open data in only a few countrie
 | --- | --- | --- |
 | France | prix-carburants (government open data) | none |
 | Germany | Tankerkönig / MTS-K | free API key, paste it in Settings |
-| US | your state's or metro area's weekly average, from the U.S. Energy Information Administration (EIA) | free API key, paste it in Settings |
-| Everywhere, incl. the US | prices you report in the app | none |
+| US | station prices from Google Maps, inside Google's free monthly allowance | one-time setup, see [Google prices](#google-prices-free-tier) |
+| US | your state's or metro area's weekly average, from the U.S. Energy Information Administration (EIA) | a free EIA key on the server (same section), or your own in Settings |
+| Everywhere, incl. the US | prices people report in the app | none |
 
-The US has no free public station-price feed (the big price apps keep theirs private), so in the US the app shows every station with distance and drive time, and ranks by the prices you add. With an EIA key ([register here](https://www.eia.gov/opendata/register.php)) it also shows the weekly average for your area, used as a baseline: the summary shows what a fill-up costs at the average, and each price you add is marked as so many cents below or above it. EIA uses the most specific series it has: 10 metro areas (e.g. Chicago, Houston, Los Angeles), 9 states (CA, CO, FL, MA, MN, NY, OH, TX, WA), then the regional (PADD) average, then the US average.
+The US has no free, open station-price feed (the big price apps keep theirs private). Google Maps shows US pump prices, and its Places API gives them to apps, billed per request but free up to a monthly allowance. Once set up, the app asks Google for the stations around each search and keeps the number of requests inside that allowance (see below), so it costs nothing. When the allowance for the day or month is used up, or Google has no price for a station, the app falls back to shared reports and the area average.
+
+The weekly area average is a baseline: the summary shows what a fill-up costs at the average, and each price is marked as so many cents below or above it. EIA uses the most specific series it has: 10 metro areas (e.g. Chicago, Houston, Los Angeles), 9 states (CA, CO, FL, MA, MN, NY, OH, TX, WA), then the regional (PADD) average, then the US average.
 
 Reports are saved in your browser. Once shared prices are set up (below), they are also shared with everyone using your copy of the app.
 
@@ -40,6 +43,22 @@ One-time setup, about 5 minutes, free tier:
 The anon key is meant to be public. The database lets it do only two things: add a report (checked, and limited to 30 an hour per device) and read recent reports inside a small map area. Nobody can edit or delete reports, or read the anonymous device ids. A report contains the station, its position, the grade, the price and the time, nothing about the person. Each person can turn sharing off in Settings.
 
 Reports that fail to send because of a network problem are kept and sent the next time the app loads stations. To delete old rows, see the end of `schema.sql`.
+
+## Google prices (free tier)
+
+Two Google keys and one EIA key, all free, set up once. The keys never go in the code: the server keys are Supabase secrets and the browser key is a GitHub repository secret that the deploy workflow writes into the published copy.
+
+1. **Google Cloud**: create a project at [console.cloud.google.com](https://console.cloud.google.com) and link a billing account (Google requires a card on file even for free use). Enable **Places API (New)** and **Maps JavaScript API**.
+2. **Server key**: create an API key, restrict it to *Places API (New)* only. In Supabase, **Edge Functions → Secrets**, add it as `GOOGLE_PLACES_KEY`.
+3. **Browser key**: create a second API key, restrict it to *Maps JavaScript API* and to the websites `https://paulanthony-alt.github.io/*` and `http://localhost:8080/*`. In GitHub, **Settings → Secrets and variables → Actions**, add it as `GOOGLE_MAPS_BROWSER_KEY`, then re-run the **Deploy to GitHub Pages** workflow.
+4. **Caps in Google Cloud**: on the **Quotas** page set *Maps JavaScript API map loads per day* to 300, and *Places API (New) SearchNearby requests per minute* to 10. Add a budget of $1 with email alerts under **Billing → Budgets & alerts**.
+5. **EIA key**: register at [eia.gov/opendata](https://www.eia.gov/opendata/register.php) (free, by email). In Supabase **Edge Functions → Secrets**, add it as `EIA_API_KEY`.
+
+The edge functions are in `supabase/functions/` (`google-prices` and `eia`); the database counter they use is at the end of `schema.sql`.
+
+**Why it stays free.** Google charges for each request type only above a monthly free allowance per billing account: 1,000 a month for a Nearby Search that includes fuel prices, 10,000 map loads a month for the Maps JavaScript API. Google can't cap the Places API per day, so the `google-prices` function counts every request in the database before making it and stops at 900 a month, 30 a day for everyone together, and 8 a day per browser (change with the `GOOGLE_MONTHLY_CAP`, `GOOGLE_DAILY_CAP` and `GOOGLE_DEVICE_DAILY_CAP` secrets). The map is capped by Google's own daily quota (step 4). One search costs one request and returns up to 20 stations. Switching grade or sort doesn't ask again.
+
+**Google's rules.** Google's prices may only be shown on a Google map, so the map switches to Google Maps when the browser key is set, and Google is only asked while it is shown. If Google refuses the key, the app goes back to the OpenStreetMap map without Google prices. Prices are shown, never stored: they aren't cached, copied into price reports, or included in shared text (a shared station link opens the app, which shows them). Google's prices only fill in stations that OpenStreetMap already has, matched by position and brand.
 
 **Try it without location**: press *Try with sample data*, or open `/#demo`. Sample stations and prices are made up and labelled as such.
 
@@ -76,16 +95,19 @@ Unit tests cover the distance maths, unit conversion, trip cost, station parsing
 | Path | What it does |
 | --- | --- |
 | `index.html`, `css/styles.css` | Layout and look |
-| `js/app.js` | State, rendering, map, dialogs |
+| `js/app.js` | State, rendering, dialogs |
+| `js/mapview.js` | The map: Google Maps with a browser key, otherwise Leaflet + OpenStreetMap |
 | `js/geo.js` | Distance, direction, drive time, units |
 | `js/stations.js` | OpenStreetMap stations (Overpass) and place search (Nominatim) |
 | `js/prices.js` | Price providers, matching prices to stations, your reports |
 | `js/averages.js` | US weekly area averages (EIA) |
-| `js/shared.js`, `js/config.js` | Shared price reports (Supabase) and their settings |
-| `supabase/schema.sql` | Database table, rules and query for shared reports |
+| `js/shared.js`, `js/config.js` | Shared price reports, Google prices and averages through Supabase, and their settings |
+| `supabase/schema.sql` | Database: shared reports, and the Google request counter |
+| `supabase/functions/` | Edge functions: `google-prices` (Google Places, capped at the free allowance) and `eia` (averages with the server's EIA key) |
+| `scripts/inject-keys.mjs` | Deploy step: writes the Google Maps browser key from the repository secret |
 | `js/store.js` | Settings and reports in localStorage |
 | `js/demo.js` | Sample data |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline shell, install and home-screen icons |
 | `og.png` | Link preview picture for chats and social apps |
 
-Map data © OpenStreetMap contributors.
+Map data © OpenStreetMap contributors. With Google set up: map and station prices © Google.

@@ -103,3 +103,50 @@ grant execute on function public.prices_near(double precision, double precision,
 -- with Supabase's pg_cron extension:
 --   select cron.schedule('gasfinder-cleanup', '17 4 * * *',
 --     $$delete from public.price_reports where created_at < now() - interval '30 days'$$);
+
+-- ---------------------------------------------------------------------------
+-- Google prices: a call counter that keeps use inside Google's free allowance.
+-- The google-prices edge function calls google_quota_take() before every
+-- Google request and only goes ahead when it answers 'ok'. Only the function
+-- (with the service role) can use it; the public anon key cannot.
+-- Days and months are counted in Pacific time, like Google's billing.
+
+create table if not exists public.google_usage (
+  day date not null,
+  device_id uuid not null,
+  calls integer not null default 0,
+  primary key (day, device_id)
+);
+alter table public.google_usage enable row level security;
+revoke all on public.google_usage from anon, authenticated;
+
+create or replace function public.google_quota_take(
+  p_device uuid, p_monthly integer, p_daily integer, p_device_daily integer
+)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  today date := (now() at time zone 'America/Los_Angeles')::date;
+  month_calls integer;
+  day_calls integer;
+  device_calls integer;
+begin
+  perform pg_advisory_xact_lock(hashtext('gasfinder.google_quota'));
+  select coalesce(sum(calls), 0) into month_calls from google_usage where day >= date_trunc('month', today)::date;
+  select coalesce(sum(calls), 0) into day_calls from google_usage where day = today;
+  select coalesce(sum(calls), 0) into device_calls from google_usage where day = today and device_id = p_device;
+  if month_calls >= p_monthly then return 'monthly'; end if;
+  if day_calls >= p_daily then return 'daily'; end if;
+  if device_calls >= p_device_daily then return 'device'; end if;
+  insert into google_usage (day, device_id, calls) values (today, p_device, 1)
+    on conflict (day, device_id) do update set calls = google_usage.calls + 1;
+  delete from google_usage where day < today - 400;
+  return 'ok';
+end;
+$$;
+
+revoke all on function public.google_quota_take(uuid, integer, integer, integer) from public, anon, authenticated;
+grant execute on function public.google_quota_take(uuid, integer, integer, integer) to service_role;
