@@ -150,3 +150,140 @@ $$;
 
 revoke all on function public.google_quota_take(uuid, integer, integer, integer) from public, anon, authenticated;
 grant execute on function public.google_quota_take(uuid, integer, integer, integer) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Estimates: area averages brought up to today, and station estimates from
+-- older reports. See js/estimate.js for the method. The sync-averages edge
+-- function fills these tables from free public data (EIA and NYSERDA) and
+-- checks the estimates against later reports. Public data only: anyone may
+-- read it through estimate_inputs(); only the function (service role) writes.
+
+-- Which area average a report was compared with (an area code from js/areas.js).
+alter table public.price_reports add column if not exists area text
+  check (area is null or area ~ '^[A-Za-z0-9_-]{2,30}$');
+grant insert (area) on public.price_reports to anon, authenticated;
+
+create table if not exists public.area_prices (
+  area text not null,          -- EIA area code, 'NY-<region>' (derived), or 'NYSERDA-<region>' (raw)
+  grade text not null check (grade in ('regular', 'midgrade', 'premium', 'diesel')),
+  period date not null,        -- survey week (EIA: the Monday)
+  value numeric(6, 3) not null check (value > 0 and value < 100),
+  source text not null check (source in ('eia', 'nyserda', 'derived')),
+  primary key (area, grade, period)
+);
+
+create table if not exists public.area_models (
+  area text not null,
+  grade text not null,
+  "betaUp" numeric not null,
+  "betaDown" numeric not null,
+  n integer not null,
+  "maeWeekly" numeric not null,
+  "maeNowcast" numeric not null,
+  q80 numeric not null,
+  updated_at timestamptz not null default now(),
+  primary key (area, grade)
+);
+
+create table if not exists public.estimate_stats (
+  id integer primary key check (id = 1),
+  n integer not null,
+  mae numeric,
+  q80 numeric,
+  bias numeric,
+  "maeUnadjusted" numeric,
+  buckets jsonb not null default '{}',
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.sync_state (
+  key text primary key,
+  at timestamptz not null default now(),
+  value text
+);
+
+alter table public.area_prices enable row level security;
+alter table public.area_models enable row level security;
+alter table public.estimate_stats enable row level security;
+alter table public.sync_state enable row level security;
+revoke all on public.area_prices, public.area_models, public.estimate_stats, public.sync_state from anon, authenticated;
+-- The sync function (service role) reads and writes these through the REST API.
+grant select, insert, update on public.area_prices, public.area_models, public.estimate_stats, public.sync_state to service_role;
+grant select on public.price_reports to service_role;
+
+-- Everything the app needs to compute averages and estimates for up to 12 areas.
+create or replace function public.estimate_inputs(p_areas text[], p_since date)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'series', coalesce((
+      select jsonb_object_agg(area, grades) from (
+        select area, jsonb_object_agg(grade, pts) as grades from (
+          select area, grade, jsonb_agg(jsonb_build_array(period, value) order by period) as pts
+          from area_prices
+          where area = any (p_areas[1:12]) and source <> 'nyserda'
+            and period >= greatest(p_since, current_date - 200)
+          group by area, grade
+        ) s group by area
+      ) t), '{}'::jsonb),
+    'models', coalesce((
+      select jsonb_object_agg(area, grades) from (
+        select area, jsonb_object_agg(grade, to_jsonb(m) - 'area' - 'grade' - 'updated_at') as grades
+        from area_models m where area = any (p_areas[1:12]) group by area
+      ) t), '{}'::jsonb),
+    'stats', (select to_jsonb(s) - 'id' from estimate_stats s where id = 1),
+    'synced_at', (select at from sync_state where key = 'averages')
+  );
+$$;
+
+revoke all on function public.estimate_inputs(text[], date) from public;
+grant execute on function public.estimate_inputs(text[], date) to anon, authenticated;
+
+-- Reports from the last 90 days inside a rectangle, for station estimates.
+-- No device ids.
+create or replace function public.station_history(
+  min_lat double precision, max_lat double precision,
+  min_lon double precision, max_lon double precision
+)
+returns table (
+  station_id text, station_name text, lat double precision, lon double precision,
+  grade text, price numeric, unit text, currency text, reported_at timestamptz, area text
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select r.station_id, r.station_name, r.lat, r.lon, r.grade, r.price, r.unit, r.currency, r.created_at, r.area
+  from price_reports r
+  where r.lat between min_lat and max_lat
+    and r.lon between min_lon and max_lon
+    and max_lat - min_lat <= 2 and max_lon - min_lon <= 2
+    and r.created_at > now() - interval '90 days'
+    and r.area is not null
+  order by r.created_at desc
+  limit 3000;
+$$;
+
+revoke all on function public.station_history(double precision, double precision, double precision, double precision) from public;
+grant execute on function public.station_history(double precision, double precision, double precision, double precision) to anon, authenticated;
+
+-- For the sync function: every series since a date, one row per area and grade.
+create or replace function public.area_series(p_since date)
+returns table (area text, grade text, periods date[], vals numeric[])
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select area, grade, array_agg(period order by period), array_agg(value order by period)
+  from area_prices where period >= p_since and source <> 'nyserda'
+  group by area, grade;
+$$;
+
+revoke all on function public.area_series(date) from public, anon, authenticated;
+grant execute on function public.area_series(date) to service_role;

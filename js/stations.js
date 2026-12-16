@@ -99,6 +99,7 @@ export async function searchPlace(text) {
     label: shortLabel(hit.address) || hit.display_name.split(',')[0],
     country: hit.address?.country_code || '',
     region: regionCode(hit.address),
+    ...where(hit.address),
   };
 }
 
@@ -107,10 +108,18 @@ export async function reversePlace({ lat, lon }) {
   try {
     const url = `${NOMINATIM}/reverse?format=jsonv2&zoom=14&addressdetails=1&lat=${lat}&lon=${lon}`;
     const hit = await fetchJson(url, { headers: { 'Accept-Language': navigator.language } }, 10000);
-    return { label: shortLabel(hit.address) || 'your location', country: hit.address?.country_code || '', region: regionCode(hit.address) };
+    return { label: shortLabel(hit.address) || 'your location', country: hit.address?.country_code || '', region: regionCode(hit.address), ...where(hit.address) };
   } catch {
-    return { label: 'your location', country: '', region: '' };
+    return { label: 'your location', country: '', region: '', county: '', towns: [] };
   }
+}
+
+/** County and town names, used to pick the right area average. */
+export function where(a = {}) {
+  return {
+    county: a.county || '',
+    towns: [...new Set([a.city, a.town, a.municipality, a.village, a.hamlet, a.suburb].filter(Boolean))],
+  };
 }
 
 /** State or province code, e.g. 'OH' from 'US-OH'. */

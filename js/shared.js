@@ -111,8 +111,40 @@ export async function fetchGooglePrices(place, radiusKm) {
 /** Where to read EIA averages without a key of your own: the eia edge function. */
 export const eiaProxy = () => (sharedEnabled() ? { url: `${base()}/functions/v1/eia`, headers: authHeaders() } : null);
 
-/** Share one report. Failed sends wait in a queue and retry on the next load. */
-export async function shareReport({ station, grade, value, unit, currency }) {
+/**
+ * Area series, trend models and accuracy checks for estimates (estimate_inputs
+ * in schema.sql), from the app's database: { series, models, stats, synced_at }.
+ */
+export async function fetchEstimateInputs(areas, days = 120) {
+  if (!sharedEnabled() || !areas.length) return null;
+  const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  return call('rpc/estimate_inputs', { p_areas: areas.slice(0, 12), p_since: since });
+}
+
+/** Shared reports from the last 90 days around a place, for station estimates. */
+export async function fetchStationHistory(place, radiusKm) {
+  if (!sharedEnabled()) return [];
+  const rows = await call('rpc/station_history', bbox(place, Math.min(radiusKm * 1.1, 25 * KM_PER_MI)));
+  return (rows || []).map((r) => ({
+    station: r.station_id,
+    name: r.station_name,
+    lat: r.lat,
+    lon: r.lon,
+    grade: r.grade,
+    price: +r.price,
+    unit: r.unit,
+    currency: r.currency,
+    at: Date.parse(r.reported_at),
+    area: r.area,
+  }));
+}
+
+/**
+ * Share one report. Failed sends wait in a queue and retry on the next load.
+ * area: the code of the area average shown for this grade (US only), so the
+ * report can later be moved with that average for estimates.
+ */
+export async function shareReport({ station, grade, value, unit, currency, area }) {
   if (!sharedEnabled()) return 'off';
   const row = {
     station_id: station.id,
@@ -125,6 +157,7 @@ export async function shareReport({ station, grade, value, unit, currency }) {
     currency,
     device_id: deviceId(),
   };
+  if (area) row.area = area;
   try {
     await call('price_reports', row, { minimal: true });
     return 'shared';

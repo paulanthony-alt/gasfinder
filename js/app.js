@@ -6,10 +6,11 @@ import {
   GRADES, SORTS, loadSettings, saveSettings, loadReports, saveReport, clearReport, localeUnits,
 } from './store.js';
 import { fetchStations, searchPlace, reversePlace } from './stations.js';
-import { fetchPrices, mergeStations, applyReports, applyShared, coverageFor, SOURCE_LABEL } from './prices.js';
-import { fetchShared, shareReport, sharedEnabled, eiaProxy } from './shared.js';
+import { fetchPrices, mergeStations, applyReports, applyShared, applyEstimates, coverageFor, SOURCE_LABEL } from './prices.js';
+import { fetchShared, shareReport, sharedEnabled, eiaProxy, fetchEstimateInputs, fetchStationHistory } from './shared.js';
 import { DEMO_PLACE, demoStations, DEMO_AVERAGES } from './demo.js';
-import { fetchAverages } from './averages.js';
+import { fetchAverages, areasFor, averagesFromInputs, areaValueFn, stationEstimates } from './averages.js';
+import { estimatesReady, READY } from './estimate.js';
 import { GOOGLE } from './config.js';
 import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
 
@@ -31,7 +32,8 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     loading: false,
     selected: null,
     providers: [],
-    averages: {}, // EIA weekly area averages, $/gal, by grade
+    averages: {}, // area averages, $/gal, by grade (brought up to today when the database has them)
+    inputs: null, // area series, models and accuracy checks from the database (estimate_inputs)
     sharedOn: false, // shared reports loaded for this place
   };
   const sharing = () => sharedEnabled() && !state.demo && state.settings.share !== false;
@@ -63,13 +65,37 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     return { sym, symFirst, main: num.slice(0, -1), tenth: num.slice(-1) };
   }
 
-  /** The EIA area average for the current grade, in the display unit. */
+  /**
+   * The area average for the current grade, in the display unit. today: it was
+   * brought up to today from the last weekly survey (with a likely range).
+   */
   function areaAvg() {
     const a = state.averages[state.settings.grade];
     if (!a) return null;
+    const c = (v) => (v == null ? null : convertPrice(v, 'gal', volUnit()));
     const week = new Date(`${a.period}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    return { ...a, value: convertPrice(a.value, 'gal', volUnit()), currency: 'USD', week };
+    const src = state.demo ? 'sample' : a.code?.startsWith('NY-') ? 'EIA and NYSERDA' : 'EIA';
+    return {
+      ...a, value: c(a.value), weekly: c(a.weekly ?? a.value), low: c(a.low), high: c(a.high),
+      currency: 'USD', week, src, today: a.low != null && a.high != null,
+    };
   }
+
+  /** "estimated for today from EIA's survey of Dec 14" or "EIA, week of Dec 14". */
+  const avgWhen = (aa) => (aa.today ? `estimated for today from ${aa.src} surveys up to ${aa.week}` : `${aa.src}, week of ${aa.week}`);
+
+  /** How much the area average moved since time t, in $/gal; null when unknown. */
+  function areaMoveSince(t, grade = state.settings.grade) {
+    const code = state.averages[grade]?.code;
+    if (!state.inputs || !code || !state.inputs.series?.[code]) return null;
+    const f = areaValueFn(state.inputs, grade);
+    const then = f(code, t);
+    const now = f(code, Date.now());
+    return then == null || now == null ? null : now - then;
+  }
+
+  /** "$3.41–$3.57" */
+  const range = (lo, hi, currency) => `${money(lo, currency, 2)}–${money(hi, currency, 2)}`;
 
   /** "12¢ below" / "5¢ above" / "at"; d = price - average. */
   function diffText(d, currency) {
@@ -94,26 +120,32 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
         const drive = estimateDrive(km);
         const p = s.prices[grade];
         const price = p ? convertPrice(p.value, p.unit, vu) : null;
-        const cost = price != null ? tripCost({ price, fill, roadKm: drive.roadKm, kmPerUnit }) : null;
-        return { s, km, drive, dir: compass(here, s), p, price, currency: p?.currency, cost };
+        // An estimate only where there is no price; it is never used as one.
+        const e = price == null ? s.est?.[grade] : null;
+        const c = (v) => (v == null ? null : convertPrice(v, 'gal', vu));
+        const est = e ? { ...e, value: c(e.value), low: c(e.low), high: c(e.high), currency: 'USD' } : null;
+        const cost = price != null || est ? tripCost({ price: price ?? est.value, fill, roadKm: drive.roadKm, kmPerUnit }) : null;
+        return { s, km, drive, dir: compass(here, s), p, price, est, currency: p?.currency || est?.currency, cost };
       })
       .filter((r) => r.km <= state.settings.radiusKm * 1.05);
 
     const priced = rows.filter((r) => r.price != null);
-    const unpriced = rows.filter((r) => r.price == null).sort((a, b) => a.km - b.km);
+    const estimated = rows.filter((r) => r.est);
+    const unpriced = rows.filter((r) => r.price == null && !r.est).sort((a, b) => a.km - b.km);
     const by = {
-      price: (a, b) => a.price - b.price || a.km - b.km,
+      price: (a, b) => (a.price ?? a.est.value) - (b.price ?? b.est.value) || a.km - b.km,
       distance: (a, b) => a.km - b.km,
       value: (a, b) => a.cost.total - b.cost.total,
     }[sort];
-    rows = sort === 'distance' ? [...rows].sort(by) : [...priced.sort(by), ...unpriced];
+    // Real prices first, then estimates, then stations with neither.
+    rows = sort === 'distance' ? [...rows].sort(by) : [...priced.sort(by), ...estimated.sort(by), ...unpriced];
 
     const cheapest = priced.length ? priced.reduce((m, r) => (r.price < m.price ? r : m)) : null;
     const avg = priced.length ? priced.reduce((t, r) => t + r.price, 0) / priced.length : null;
     const bestValue = priced.length ? priced.reduce((m, r) => (r.cost.total < m.cost.total ? r : m)) : null;
     const nearest = rows.length ? rows.reduce((m, r) => (r.km < m.km ? r : m)) : null;
     state.rows = rows;
-    state.stats = { cheapest, avg, bestValue, nearest, priced: priced.length, fill };
+    state.stats = { cheapest, avg, bestValue, nearest, priced: priced.length, estimated: estimated.length, fill };
   }
 
   // ---------- rendering ----------
@@ -137,11 +169,23 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
   }
 
   function priceSign(r, size = '') {
+    if (r.price == null && r.est) return estSign(r.est, size);
     if (r.price == null) return `<div class="sign empty ${size}"><span class="na">No price</span></div>`;
     const { sym, symFirst, main, tenth } = priceParts(r.price, r.currency);
     return `<div class="sign ${size}" aria-label="${esc(money(r.price, r.currency, 3))} per ${volUnit() === 'gal' ? 'gallon' : 'litre'}">
       ${symFirst ? `<span class="cur">${esc(sym)}</span>` : ''}<span class="num">${esc(main)}</span><sup>${esc(tenth)}</sup>${symFirst ? '' : `<span class="cur after">${esc(sym)}</span>`}
       <span class="per">/${volUnit()}</span></div>`;
+  }
+
+  /** An estimate: dashed, rounded to the cent, marked ≈ and "est.". */
+  function estSign(e, size = '') {
+    const parts = nf(e.currency, 2).formatToParts(e.value);
+    const sym = parts.find((p) => p.type === 'currency')?.value || '';
+    const num = parts.filter((p) => !['currency', 'literal'].includes(p.type)).map((p) => p.value).join('');
+    const symFirst = parts.findIndex((p) => p.type === 'currency') < parts.findIndex((p) => p.type === 'integer');
+    const vu = volUnit() === 'gal' ? 'gallon' : 'litre';
+    const label = `Estimate, not a reported price: about ${money(e.value, e.currency, 2)} per ${vu}${e.low != null ? `, likely ${money(e.low, e.currency, 2)} to ${money(e.high, e.currency, 2)}` : ''}`;
+    return `<div class="sign est ${size}" aria-label="${esc(label)}"><span class="approx">≈</span>${symFirst ? `<span class="cur">${esc(sym)}</span>` : ''}<span class="num">${esc(num)}</span>${symFirst ? '' : `<span class="cur after">${esc(sym)}</span>`}<span class="per">est./${volUnit()}</span></div>`;
   }
 
   /** Distance line; from a shared link it is measured from the shared station, not the viewer. */
@@ -164,11 +208,13 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     }
     const aa = areaAvg();
     if (!cheapest) {
+      const est = state.stats.estimated;
       el.innerHTML = `<div class="hero quiet">
-        ${aa ? `<span class="kicker">${esc(aa.area)} average ${esc(gradeLabel)}, week of ${esc(aa.week)}</span>
+        ${aa ? `<span class="kicker">${esc(aa.area)} average ${esc(gradeLabel)}, ${aa.today ? 'estimated for today' : `week of ${esc(aa.week)}`}</span>
           <span class="hero-main">${priceSign({ price: aa.value, currency: aa.currency }, 'big avg')}
-          <span class="hero-txt"><strong>≈ ${esc(money(aa.value * fill, aa.currency, 2))}</strong><span>for a ${fill} ${volUnit()} fill-up at the average price</span></span></span>` : ''}
-        <p class="lead">${state.rows.length} stations within ${esc(radius)}, no station prices yet.</p>
+          <span class="hero-txt"><strong>≈ ${esc(money(aa.value * fill, aa.currency, 2))}</strong><span>for a ${fill} ${volUnit()} fill-up at the average price</span></span></span>
+          <p class="avg-note">${esc(avgDetail(aa))}</p>` : ''}
+        <p class="lead">${state.rows.length} stations within ${esc(radius)}, ${est ? `no current prices; ${est} with an estimate (≈)` : 'no station prices yet'}.</p>
         <p>${esc(noPriceHint())}</p></div>`;
       return;
     }
@@ -180,13 +226,37 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
         <span class="hero-txt"><strong>${esc(cheapest.s.name)}</strong>
         <span>${esc(distText(cheapest))}</span></span></span>
       <span class="facts">
-        ${aa ? `<span><b>${esc(diffText(cheapest.price - aa.value, cheapest.currency))}</b> the ${esc(aa.area)} average of ${esc(money(aa.value, aa.currency, 3))}/${vu} (${state.demo ? 'sample' : 'EIA'}, week of ${esc(aa.week)})${cheapest.price < aa.value ? ` · ≈ <b>${esc(money((aa.value - cheapest.price) * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}` : ''}</span>` : ''}
+        ${aa ? `<span><b>${esc(diffText(cheapest.price - aa.value, cheapest.currency))}</b> the ${esc(aa.area)} average of ${esc(money(aa.value, aa.currency, 3))}/${vu} (${esc(avgWhen(aa))})${cheapest.price < aa.value ? ` · ≈ <b>${esc(money((aa.value - cheapest.price) * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}` : ''}</span>` : ''}
         ${priced > 2 && save > 0.0005 ? `<span><b>${esc(money(save, cheapest.currency, 2))}/${vu}</b> under the ${priced}-station average · ≈ <b>${esc(money(save * fill, cheapest.currency, 2))}</b> saved on ${fill} ${vu}</span>` : ''}
         ${bestValue && bestValue !== cheapest ? `<span>Best value after driving costs: <b>${esc(bestValue.s.name)}</b>, ${esc(formatDistance(bestValue.km, u))}</span>` : ''}
       </span></button>`;
   }
 
+  /** Where the area average comes from and how sure it is. */
+  function avgDetail(aa) {
+    const moved = Math.abs(aa.value - aa.weekly) >= 0.0005;
+    const base = aa.today
+      ? `Likely ${range(aa.low, aa.high, aa.currency)} today: ${aa.src} surveys up to ${aa.week} (${money(aa.weekly, aa.currency, 3)} that week), ${moved ? 'moved with how prices were changing' : 'with room for how much prices here usually move in a few days'}.`
+      : `${aa.src === 'sample' ? 'Sample' : aa.src} weekly survey, week of ${aa.week}.`;
+    return `${base} Single stations are often well above or below the average.`;
+  }
+
   function noPriceHint() {
+    return priceHint() + estimateHint();
+  }
+
+  /** Whether station estimates are on here, and if not, why. */
+  function estimateHint() {
+    if (state.demo || state.place?.country !== 'us' || !state.inputs) return '';
+    if (state.stats?.estimated) return ' Prices marked ≈ are estimates from older shared reports, moved with the area average since. They are never ranked as the cheapest.';
+    const n = state.inputs.stats?.n || 0;
+    if (estimatesReady(state.inputs.stats)) return '';
+    return n < READY.minChecked
+      ? ` Station estimates start once Gasfinder has checked them against ${READY.minChecked} later shared prices (${n} so far).`
+      : ' Station estimates are off: checked against later shared prices, they are not yet close enough.';
+  }
+
+  function priceHint() {
     const c = state.place?.country;
     const cov = coverageFor(c, state.settings);
     if (cov === 'needs-key') return 'Add a free Tankerkönig API key in Settings for live German prices, or tap a station to enter the price you see.';
@@ -211,7 +281,8 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
       return (el.innerHTML = `Showing stations around a shared station. <button type="button" class="btn link inline" id="measure">Use my location</button> to see how far they are from you.`);
     const kinds = [...state.providers, state.sharedOn ? 'shared reports' : 'your reports'];
     let src = `Prices: ${kinds.join(', ')}`;
-    if (Object.keys(state.averages).length) src += ' · Averages: U.S. EIA';
+    const avgs = Object.values(state.averages);
+    if (avgs.length) src += ` · Averages: U.S. EIA${avgs.some((a) => a.code?.startsWith('NY-')) ? ', NYSERDA' : ''}`;
     el.textContent = `${state.rows.length} stations near ${state.place.label} · ${src} · Stations © OpenStreetMap`;
   }
 
@@ -221,19 +292,28 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     const aa = areaAvg();
     $('#list').innerHTML = state.rows
       .map((r, i) => {
-        const { s, p } = r;
+        const { s, p, est } = r;
+        // A report a few days old: how much the area average has moved since.
+        const move =
+          p && ['shared', 'you'].includes(p.source) && p.unit === 'gal' && p.currency === 'USD' && volUnit() === 'gal' && Date.now() - p.at > 2 * 86400000
+            ? areaMoveSince(p.at)
+            : null;
         const src = p
-          ? `${SOURCE_LABEL[p.source] || p.source}${p.at ? ` · ${timeAgo(p.at)}` : ''}${p.count > 1 ? ` · ${p.count} reports today` : ''}`
-          : '';
+          ? `${SOURCE_LABEL[p.source] || p.source}${p.at ? ` · ${timeAgo(p.at)}` : ''}${p.count > 1 ? ` · ${p.count} reports today` : ''}${
+              move != null && Math.abs(move) >= 0.01 ? ` · area average ${move < 0 ? 'down' : 'up'} ${Math.round(Math.abs(move) * 100)}¢ since` : ''}`
+          : est
+            ? `Estimate from ${est.n} shared report${est.n > 1 ? 's' : ''}, newest ${timeAgo(est.newest)}, moved with the area average${est.low != null ? ` · likely ${range(est.low, est.high, est.currency)}` : ''}`
+            : '';
         const dest = `${s.lat.toFixed(6)},${s.lon.toFixed(6)}`;
         const tags = [
           s.id === cheapestId ? '<span class="tag hot">Cheapest</span>' : '',
+          est ? '<span class="tag est">Estimate</span>' : '',
           s.open === false ? '<span class="tag">Closed now</span>' : '',
           s.hours === '24/7' ? '<span class="tag">24 h</span>' : '',
         ].join('');
         return `<li class="card ${s.id === state.selected ? 'sel' : ''}" data-id="${esc(s.id)}">
           <button type="button" class="card-main" data-select="${esc(s.id)}">
-            <span class="rank">${r.price != null || state.settings.sort === 'distance' ? i + 1 : ''}</span>
+            <span class="rank">${r.price != null || est || state.settings.sort === 'distance' ? i + 1 : ''}</span>
             ${priceSign(r)}
             <span class="info">
               <span class="name">${esc(s.name)}${tags}</span>
@@ -304,12 +384,13 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     if (!view || !state.place) return;
     const cheapestId = state.stats?.cheapest?.s.id;
     const pins = state.rows.map((r) => {
-      const cls = ['pin', r.price == null ? 'none' : '', r.s.id === cheapestId ? 'hot' : '', r.s.id === state.selected ? 'sel' : ''].join(' ');
-      const label = r.price == null ? '·' : esc(money(r.price, r.currency, r.price < 10 ? 2 : 0));
+      const cls = ['pin', r.price == null && !r.est ? 'none' : '', r.est ? 'est' : '', r.s.id === cheapestId ? 'hot' : '', r.s.id === state.selected ? 'sel' : ''].join(' ');
+      const label =
+        r.price != null ? esc(money(r.price, r.currency, r.price < 10 ? 2 : 0)) : r.est ? `≈${esc(money(r.est.value, r.est.currency, 2))}` : '·';
       return {
         id: r.s.id, lat: r.s.lat, lon: r.s.lon, title: r.s.name,
         html: `<span class="${cls}">${label}</span>`,
-        z: r.s.id === state.selected ? 2000 : r.s.id === cheapestId ? 500 : r.price == null ? -100 : 0,
+        z: r.s.id === state.selected ? 2000 : r.s.id === cheapestId ? 500 : r.est ? -50 : r.price == null ? -100 : 0,
       };
     });
     view.draw({
@@ -336,6 +417,46 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
   }
 
   // ---------- loading ----------
+  /**
+   * US area averages: from the app's database when it has them (brought up to
+   * today, with what station estimates need), else EIA's plain weekly numbers.
+   */
+  async function loadAverages(place, avgFrom) {
+    const areas = areasFor(place);
+    if (sharedEnabled()) {
+      try {
+        const inputs = await fetchEstimateInputs(areas);
+        const averages = averagesFromInputs(inputs || {}, areas);
+        if (Object.keys(averages).length) return { averages, inputs };
+      } catch {
+        /* fall back to the weekly numbers */
+      }
+    }
+    if (!avgFrom) return { averages: {}, inputs: null };
+    try {
+      return { averages: await fetchAverages(place, avgFrom), inputs: null };
+    } catch (e) {
+      toast(`Area averages unavailable: ${e.message}`);
+      return { averages: {}, inputs: null };
+    }
+  }
+
+  /** Station estimates around a place, once checks against later reports show they are close enough. */
+  async function loadEstimates(place, inputs) {
+    if (!inputs || !estimatesReady(inputs.stats)) return [];
+    const history = await fetchStationHistory(place, state.settings.radiusKm);
+    // Reports compared with an area this place doesn't use need that area's series too.
+    const missing = [...new Set(history.map((r) => r.area))].filter((a) => a && !inputs.series?.[a]);
+    if (missing.length) {
+      const more = await fetchEstimateInputs(missing).catch(() => null);
+      if (more) {
+        inputs.series = { ...inputs.series, ...more.series };
+        inputs.models = { ...inputs.models, ...more.models };
+      }
+    }
+    return stationEstimates(history, inputs);
+  }
+
   async function load(place, { demo = false } = {}) {
     state.demo = demo;
     state.place = place;
@@ -350,6 +471,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
 
     try {
       state.averages = {};
+      state.inputs = null;
       if (demo) {
         state.stations = demoStations(place, state.settings.radiusKm);
         state.providers = [];
@@ -360,28 +482,35 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
           fetchStations(place, state.settings.radiusKm),
           needsPlace ? reversePlace(place) : null,
         ]);
-        if (rev) Object.assign(place, { label: place.label || rev.label, country: rev.country, region: rev.region });
+        if (rev) {
+          const { label, country, region, county, towns } = rev;
+          Object.assign(place, { label: place.label || label, country, region, county, towns });
+        }
         renderStatus('Checking prices…');
         await mapReady; // Google's prices are only fetched for a Google map
         const avgFrom = state.settings.eiaKey ? { apiKey: state.settings.eiaKey } : eiaProxy() && { proxy: eiaProxy() };
-        const [pr, avg, shared] = await Promise.all([
+        const avgP = place.country === 'us' ? loadAverages(place, avgFrom) : Promise.resolve({ averages: {}, inputs: null });
+        const estP = avgP
+          .then(({ inputs }) => loadEstimates(place, inputs))
+          .catch((e) => {
+            toast(`Estimates unavailable: ${e.message}`);
+            return [];
+          });
+        const [pr, avg, shared, ests] = await Promise.all([
           fetchPrices(place, state.settings.radiusKm, place.country, state.settings, { googleMap: view?.kind === 'google' }),
-          place.country === 'us' && avgFrom
-            ? fetchAverages(place, place.region, avgFrom).catch((e) => {
-                toast(`Area averages unavailable: ${e.message}`);
-                return {};
-              })
-            : {},
+          avgP,
           sharedEnabled()
             ? fetchShared(place, state.settings.radiusKm).catch((e) => {
                 toast(`Shared prices unavailable: ${e.message}`);
                 return null;
               })
             : null,
+          estP,
         ]);
-        state.averages = avg;
+        state.averages = avg.averages;
+        state.inputs = avg.inputs;
         state.sharedOn = !!shared;
-        state.stations = applyShared(mergeStations(osm, pr.stations), shared || []);
+        state.stations = applyEstimates(applyShared(mergeStations(osm, pr.stations), shared || []), ests);
         state.providers = pr.providers;
         if (pr.errors.length) toast(`Price feed unavailable: ${pr.errors[0]}`);
         else if (pr.notes.length) toast(pr.notes[0]);
@@ -577,7 +706,10 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     select(target.s.id, { scroll: true, fly: false });
     if (!sharing()) return toast('Price saved');
     toast('Price saved. Sharing…');
-    shareReport({ station: target.s, grade: state.settings.grade, value, unit: volUnit(), currency: $('#report').dataset.currency })
+    const currency = $('#report').dataset.currency;
+    // The area average this report sits under, so later estimates can move it with that average.
+    const area = currency === 'USD' && volUnit() === 'gal' ? state.averages[state.settings.grade]?.code : undefined;
+    shareReport({ station: target.s, grade: state.settings.grade, value, unit: volUnit(), currency, area })
       .then((r) => toast(r === 'queued' ? 'Saved. It will be shared when the connection is back.' : 'Price shared. Thanks!'))
       .catch((err) => toast(`Saved on this device only: ${err.message}`));
   });

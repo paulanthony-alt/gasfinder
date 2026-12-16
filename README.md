@@ -20,12 +20,12 @@ Station-level fuel prices are published as free open data in only a few countrie
 | France | prix-carburants (government open data) | none |
 | Germany | Tankerkönig / MTS-K | free API key, paste it in Settings |
 | US | station prices from Google Maps, inside Google's free monthly allowance | one-time setup, see [Google prices](#google-prices-free-tier) |
-| US | your state's or metro area's weekly average, from the U.S. Energy Information Administration (EIA) | a free EIA key on the server (same section), or your own in Settings |
+| US | your area's average price, estimated for today from the weekly surveys of the U.S. Energy Information Administration (EIA) and, in New York State, NYSERDA | a free EIA key on the server, see [Estimates](#estimates) |
 | Everywhere, incl. the US | prices people report in the app | none |
 
 The US has no free, open station-price feed (the big price apps keep theirs private). Google Maps shows US pump prices, and its Places API gives them to apps, billed per request but free up to a monthly allowance. Once set up, the app asks Google for the stations around each search and keeps the number of requests inside that allowance (see below), so it costs nothing. When the allowance for the day or month is used up, or Google has no price for a station, the app falls back to shared reports and the area average.
 
-The weekly area average is a baseline: the summary shows what a fill-up costs at the average, and each price is marked as so many cents below or above it. EIA uses the most specific series it has: 10 metro areas (e.g. Chicago, Houston, Los Angeles), 9 states (CA, CO, FL, MA, MN, NY, OH, TX, WA), then the regional (PADD) average, then the US average.
+The area average is a baseline: the summary shows what a fill-up costs at the average, and each price is marked as so many cents below or above it. See [Estimates](#estimates) for where it comes from.
 
 Reports are saved in your browser. Once shared prices are set up (below), they are also shared with everyone using your copy of the app.
 
@@ -62,6 +62,18 @@ The edge functions are in `supabase/functions/` (`google-prices` and `eia`); the
 
 **Try it without location**: press *Try with sample data*, or open `/#demo`. Sample stations and prices are made up and labelled as such.
 
+## Estimates
+
+Everything here is free public data plus the prices people share; nothing comes from Google's prices (Google's terms don't allow storing them or deriving data from them), and nothing is scraped. An estimate is always marked as one (“≈”, “est.”, a dashed sign and a likely range), is never pre-filled into a price report or put in shared text, and is never ranked as the cheapest: real prices always come first.
+
+**Area average for today (on now).** EIA surveys stations every Monday and publishes the averages a day later. The app picks the most local series by county: 10 metro areas (the New York City one covers northern and central New Jersey, New York City, Long Island, Westchester, Rockland, Orange and Putnam, and Fairfield County, CT except Shelton), 9 states, then the region (PADD), then the US. In New York State it goes a step further with NYSERDA's weekly regional prices on data.ny.gov (16 regions such as Long Island, Westchester or Buffalo): the region's usual gap from the state average, added to EIA's state figure. Retail prices take a while to pass on a wholesale change, falls more slowly than rises, so part of last week's change carries on into this week. The app learns how much from each area's history since 2019 and uses it only where that beat the plain weekly number over the last two years (for regular it did in most areas, by about 1¢ a gallon in New York; it didn't in Chicago, Cleveland, Ohio, Miami, Florida or the Midwest as a whole, where prices move in sharp cycles, so there the weekly number is used as is). The likely range covers 80% of past errors for the days since the survey.
+
+**Station estimates (switch on by themselves once accurate).** A shared price stays useful after the 7 days it is shown for: the station's price moved with its area's average since then. So a station with only older reports (up to 90 days) gets an estimate: each report moved by the area's change since it was made, newer reports weighing more. Before any of that is shown, the method is checked against every later shared price: the app turns station estimates on only after 20 such checks, with 80% of them within 15¢. The range shown is what covered 80% of the checks for reports of that age. Until then the summary says how many checks there are so far.
+
+**How it runs, free.** The `sync-averages` edge function downloads EIA and NYSERDA figures, learns the trend models and runs the accuracy checks, and stores the results in the database (tables `area_prices`, `area_models`, `estimate_stats`). The database runs it every 6 hours with `pg_cron` ([`supabase/schedule.sql`](supabase/schedule.sql)); it does real work at most once every 5 hours. The app reads one small summary per search (`estimate_inputs`), and station history only once estimates are on. If the database can't answer, the app falls back to EIA's plain weekly numbers through the `eia` function, or with your own EIA key from Settings.
+
+Setup, once: add the free EIA key as the `EIA_API_KEY` secret (step 5 above), deploy the `sync-averages` function, run it once by hand (each run also fills one more year of history, so run it about 8 times for the full history back to 2019), then run `schedule.sql` in the SQL editor.
+
 ## How the distance is estimated
 
 1. Straight-line (great-circle) distance from you to the station.
@@ -88,7 +100,7 @@ It is published with GitHub Pages at https://paulanthony-alt.github.io/gasfinder
 npm test
 ```
 
-Unit tests cover the distance maths, unit conversion, trip cost, station parsing, price merging, area averages and shared reports.
+Unit tests cover the distance maths, unit conversion, trip cost, station parsing, price merging, area averages, shared reports, the area mapping by county, the trend models, station estimates and their accuracy checks, and the `sync-averages` function (with the network mocked).
 
 ## Files
 
@@ -100,10 +112,13 @@ Unit tests cover the distance maths, unit conversion, trip cost, station parsing
 | `js/geo.js` | Distance, direction, drive time, units |
 | `js/stations.js` | OpenStreetMap stations (Overpass) and place search (Nominatim) |
 | `js/prices.js` | Price providers, matching prices to stations, your reports |
-| `js/averages.js` | US weekly area averages (EIA) |
+| `js/averages.js` | US area averages for today and station estimates, from the database or EIA |
+| `js/areas.js` | Which EIA and NYSERDA areas a place is in, by state and county |
+| `js/estimate.js` | Trend models, today's averages, station estimates and their accuracy checks (shared with the edge functions) |
 | `js/shared.js`, `js/config.js` | Shared price reports, Google prices and averages through Supabase, and their settings |
-| `supabase/schema.sql` | Database: shared reports, and the Google request counter |
-| `supabase/functions/` | Edge functions: `google-prices` (Google Places, capped at the free allowance) and `eia` (averages with the server's EIA key) |
+| `supabase/schema.sql` | Database: shared reports, the Google request counter, area prices, trend models and accuracy checks |
+| `supabase/schedule.sql` | Runs `sync-averages` every 6 hours with `pg_cron` |
+| `supabase/functions/` | Edge functions: `google-prices` (Google Places, capped at the free allowance), `eia` (averages with the server's EIA key) and `sync-averages` (EIA and NYSERDA figures, models and checks) |
 | `scripts/inject-keys.mjs` | Deploy step: writes the Google Maps browser key from the repository secret |
 | `js/store.js` | Settings and reports in localStorage |
 | `js/demo.js` | Sample data |

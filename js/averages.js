@@ -1,63 +1,95 @@
-// US weekly average retail prices from the U.S. Energy Information Administration
-// (EIA open data, free API key). These are area averages, not station prices:
-// the app shows them as a baseline next to station prices.
+// US area average prices, used as a baseline next to station prices.
+//
+// Normally they come from the app's own database (filled by the sync-averages
+// edge function from EIA and NYSERDA), already brought up to today: see
+// js/estimate.js. When that isn't available, the app asks EIA for the plain
+// weekly numbers (fetchAverages), with your own key or through the eia edge
+// function.
 
-import { haversineKm } from './geo.js';
+import { PRODUCTS, areasFor, areaName } from './areas.js';
+import { nowcast, valueAt, periodTime, estimateFromReports, marginFor, DAY } from './estimate.js';
 
-const PRODUCTS = { regular: 'EPMR', midgrade: 'EPMM', premium: 'EPMP', diesel: 'EPD2D' };
+export { areasFor };
 
-// States with their own EIA series.
-const STATES = ['CA', 'CO', 'FL', 'MA', 'MN', 'NY', 'OH', 'TX', 'WA'];
+const STALE_DAYS = 28; // a series whose last value is older than this is skipped
 
-// Metro areas with their own series, with a center point.
-const CITIES = [
-  ['Y05LA', 'Los Angeles', 34.05, -118.24],
-  ['Y05SF', 'San Francisco', 37.77, -122.42],
-  ['Y35NY', 'New York City', 40.71, -74.01],
-  ['Y44HO', 'Houston', 29.76, -95.37],
-  ['Y48SE', 'Seattle', 47.61, -122.33],
-  ['YBOS', 'Boston', 42.36, -71.06],
-  ['YCLE', 'Cleveland', 41.5, -81.69],
-  ['YDEN', 'Denver', 39.74, -104.99],
-  ['YMIA', 'Miami', 25.76, -80.19],
-  ['YORD', 'Chicago', 41.88, -87.63],
-];
+/**
+ * Today's averages from the app's database (see estimate_inputs in schema.sql).
+ * inputs: { series: { area: { grade: [[period, value], ...] } }, models: { area: { grade: model } } }
+ * Returns { [grade]: { value, low, high, weekly, period, days, trend, code, area } }, using
+ * for each grade the most local area that has a recent series.
+ */
+export function averagesFromInputs(inputs, areas, at = Date.now()) {
+  const out = {};
+  for (const grade of Object.keys(PRODUCTS)) {
+    for (const code of areas) {
+      const pts = points(inputs, code, grade);
+      if (!pts.length || at - pts[pts.length - 1][0] > STALE_DAYS * DAY) continue;
+      const nc = nowcast(pts, inputs.models?.[code]?.[grade] || null, at);
+      out[grade] = { ...nc, period: new Date(nc.period).toISOString().slice(0, 10), code, area: areaName(code) };
+      break;
+    }
+  }
+  return out;
+}
 
-// PADD regions (EIA's petroleum districts) by state.
-const PADD = {
-  R1X: 'CT ME MA NH RI VT',
-  R1Y: 'DE DC MD NJ NY PA',
-  R1Z: 'FL GA NC SC VA WV',
-  R20: 'IL IN IA KS KY MI MN MO NE ND SD OH OK TN WI',
-  R30: 'AL AR LA MS NM TX',
-  R40: 'CO ID MT UT WY',
-  R50: 'AK AZ CA HI NV OR WA',
-};
+/** An area's series as [[time, value]], oldest first. */
+export function points(inputs, code, grade) {
+  return (inputs?.series?.[code]?.[grade] || []).map(([p, v]) => [periodTime(p), +v]);
+}
 
-/** EIA area codes for a place, most specific first, ending with the US average. */
-export function areasFor({ lat, lon }, state) {
+/** areaValue(code, t) for estimateFromReports, from the same inputs; null if the area or grade is missing. */
+export function areaValueFn(inputs, grade) {
+  const cache = new Map();
+  return (code, t) => {
+    if (!cache.has(code)) cache.set(code, points(inputs, code, grade));
+    const pts = cache.get(code);
+    return pts.length ? valueAt(pts, inputs.models?.[code]?.[grade] || null, t) : null;
+  };
+}
+
+/**
+ * Estimates for stations from their shared reports (see fetchStationHistory).
+ * Each report is moved with its area's average since it was made; low/high is
+ * the margin that covered 80% of past checks for estimates of that age.
+ * Returns [{ id, name, lat, lon, est: { [grade]: { value, low, high, n, newest, ageDays } } }].
+ */
+export function stationEstimates(history, inputs, at = Date.now()) {
+  const byStation = new Map();
+  for (const r of history || []) {
+    if (r.unit !== 'gal' || r.currency !== 'USD' || !r.area || !PRODUCTS[r.grade] || !(r.price > 0)) continue;
+    let s = byStation.get(r.station);
+    if (!s) byStation.set(r.station, (s = { id: r.station, name: r.name || 'Gas station', lat: r.lat, lon: r.lon, reports: {} }));
+    (s.reports[r.grade] ||= []).push(r);
+  }
+  const fns = {};
   const out = [];
-  for (const [code, , clat, clon] of CITIES) if (haversineKm({ lat, lon }, { lat: clat, lon: clon }) < 40) out.push(code);
-  if (STATES.includes(state)) out.push(`S${state}`);
-  const padd = Object.keys(PADD).find((k) => PADD[k].split(' ').includes(state));
-  if (padd) out.push(padd);
-  out.push('NUS');
+  for (const s of byStation.values()) {
+    const est = {};
+    for (const [grade, reports] of Object.entries(s.reports)) {
+      const e = estimateFromReports(reports, at, (fns[grade] ||= areaValueFn(inputs, grade)));
+      if (!e) continue;
+      const m = marginFor(e.ageDays, inputs?.stats);
+      est[grade] = { ...e, low: m == null ? null : e.value - m, high: m == null ? null : e.value + m };
+    }
+    if (Object.keys(est).length) out.push({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, est });
+  }
   return out;
 }
 
 /**
  * From EIA rows, pick for each grade the latest price of the most specific area.
- * Returns { [grade]: { value, area, period } }.
+ * Returns { [grade]: { value, area, code, period } }.
  */
 export function pickAverages(rows, areas) {
   const out = {};
   for (const [grade, product] of Object.entries(PRODUCTS)) {
-    for (const area of areas) {
+    for (const code of areas) {
       const hit = rows
-        .filter((r) => r.product === product && r.duoarea === area && r.value != null && r.value !== '')
+        .filter((r) => r.product === product && r.duoarea === code && r.value != null && r.value !== '')
         .sort((a, b) => String(b.period).localeCompare(String(a.period)))[0];
       if (hit) {
-        out[grade] = { value: +hit.value, area: cleanArea(hit['area-name'], area), period: hit.period };
+        out[grade] = { value: +hit.value, weekly: +hit.value, area: areaName(code), code, period: hit.period };
         break;
       }
     }
@@ -65,23 +97,14 @@ export function pickAverages(rows, areas) {
   return out;
 }
 
-function cleanArea(name, code) {
-  if (code === 'NUS') return 'US';
-  if (code.startsWith('R')) return { R1X: 'New England', R1Y: 'Central Atlantic', R1Z: 'Lower Atlantic', R20: 'Midwest', R30: 'Gulf Coast', R40: 'Rocky Mountain', R50: 'West Coast' }[code];
-  const city = CITIES.find((c) => c[0] === code);
-  if (city) return city[1];
-  const n = String(name || code).replace(/^(USA|U\.S\.)\s*-?\s*/i, '').trim() || code;
-  return n.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
 /**
- * Weekly averages for a US place. Cached for 12 hours.
+ * Plain weekly EIA averages for a US place, cached for 12 hours.
  * from: { apiKey } to ask EIA directly with your own key, or
  *       { proxy: { url, headers } } to go through the app's eia edge function.
  * Resolves to {} when the edge function has no EIA key set up.
  */
-export async function fetchAverages(place, state, from) {
-  const areas = areasFor(place, state);
+export async function fetchAverages(place, from) {
+  const areas = areasFor(place).filter((a) => !a.startsWith('NY-'));
   const key = `gf.eia.${areas.join(',')}`;
   try {
     const hit = JSON.parse(localStorage.getItem(key));

@@ -207,14 +207,7 @@ export function applyShared(stations, shared) {
   const out = stations.map((s) => ({ ...s, prices: { ...s.prices } }));
   const extra = [];
   for (const ss of shared) {
-    let s = out.find((x) => x.id === ss.id || x.aliases?.includes(ss.id));
-    if (!s) {
-      let bestKm = MATCH_KM;
-      for (const x of out) {
-        const d = haversineKm(x, ss);
-        if (d < bestKm) [s, bestKm] = [x, d];
-      }
-    }
+    const s = findStation(out, ss);
     if (!s) {
       extra.push({ brand: '', hours: '', ...ss });
       continue;
@@ -223,6 +216,34 @@ export function applyShared(stations, shared) {
       const cur = s.prices[grade];
       if (!cur || !cur.at || p.at > cur.at) s.prices[grade] = p;
     }
+  }
+  return [...out, ...extra];
+}
+
+/** The station a shared report belongs to: same id or alias, else the nearest within MATCH_KM. */
+function findStation(list, ss) {
+  let s = list.find((x) => x.id === ss.id || x.aliases?.includes(ss.id));
+  if (s) return s;
+  let bestKm = MATCH_KM;
+  for (const x of list) {
+    const d = haversineKm(x, ss);
+    if (d < bestKm) [s, bestKm] = [x, d];
+  }
+  return s || null;
+}
+
+/**
+ * Attach station estimates (from stationEstimates in averages.js) as s.est.
+ * They never replace a price: the app shows an estimate only where a station
+ * has no price for the grade, and ranks it after real prices.
+ */
+export function applyEstimates(stations, estimates) {
+  const out = stations.map((s) => ({ ...s }));
+  const extra = [];
+  for (const e of estimates) {
+    const s = findStation(out, e);
+    if (s) s.est = { ...s.est, ...e.est };
+    else extra.push({ id: e.id, name: e.name, lat: e.lat, lon: e.lon, brand: '', hours: '', address: '', prices: {}, est: e.est });
   }
   return [...out, ...extra];
 }

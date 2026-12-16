@@ -103,11 +103,11 @@ test('demo data is deterministic and inside the radius', () => {
 
 import { areasFor, pickAverages } from '../js/averages.js';
 
-test('EIA areas: metro, state, region, then US', () => {
-  assert.deepEqual(areasFor({ lat: 41.5, lon: -81.7 }, 'OH'), ['YCLE', 'SOH', 'R20', 'NUS']); // Cleveland
-  assert.deepEqual(areasFor({ lat: 39.96, lon: -83.0 }, 'OH'), ['SOH', 'R20', 'NUS']); // Columbus
-  assert.deepEqual(areasFor({ lat: 33.75, lon: -84.39 }, 'GA'), ['R1Z', 'NUS']); // Atlanta
-  assert.deepEqual(areasFor({ lat: 0, lon: 0 }, ''), ['NUS']);
+test('EIA areas without a county: metro by distance, state, region, then US', () => {
+  assert.deepEqual(areasFor({ lat: 41.5, lon: -81.7, region: 'OH' }), ['YCLE', 'SOH', 'R20', 'NUS']); // Cleveland
+  assert.deepEqual(areasFor({ lat: 39.96, lon: -83.0, region: 'OH' }), ['SOH', 'R20', 'NUS']); // Columbus
+  assert.deepEqual(areasFor({ lat: 33.75, lon: -84.39, region: 'GA' }), ['R1Z', 'NUS']); // Atlanta
+  assert.deepEqual(areasFor({ lat: 0, lon: 0 }), ['NUS']);
 });
 
 test('EIA averages: most specific area, latest week', () => {
@@ -118,7 +118,7 @@ test('EIA averages: most specific area, latest week', () => {
     { period: '2026-12-08', duoarea: 'NUS', product: 'EPD2D', value: 3.7, 'area-name': 'U.S.' },
   ];
   const a = pickAverages(rows, ['SOH', 'R20', 'NUS']);
-  assert.deepEqual(a.regular, { value: 3.05, area: 'Ohio', period: '2026-12-08' });
+  assert.deepEqual(a.regular, { value: 3.05, weekly: 3.05, area: 'Ohio', code: 'SOH', period: '2026-12-08' });
   assert.equal(a.diesel.area, 'US');
   assert.equal(a.premium, undefined);
 });
