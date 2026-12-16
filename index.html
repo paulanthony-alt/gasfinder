@@ -92,23 +92,18 @@
 </main>
 
 <dialog id="report" class="sheet" aria-labelledby="report-title">
-  <form method="dialog" id="report-form">
-    <h2 id="report-title">Report a price</h2>
+  <form method="dialog" id="report-form" novalidate>
+    <h2 id="report-title">Add prices</h2>
     <p id="report-station" class="muted"></p>
-    <label class="field">
-      <span id="report-grade-label">Regular price</span>
-      <div class="money">
-        <span id="report-currency">$</span>
-        <input id="report-value" name="value" type="number" inputmode="decimal" step="0.001" min="0.1" max="50" required>
-        <span id="report-unit">/gal</span>
-      </div>
-    </label>
+    <p class="fine" id="report-tip"></p>
+    <div id="report-rows" class="prows"></div>
     <p class="fine" id="report-note">Saved on this device and shown as “Your report”, with the time you entered it.</p>
+    <p class="perr" id="report-error" role="alert"></p>
     <div class="actions">
-      <button type="button" class="btn link" id="report-clear">Remove from this device</button>
+      <button type="button" class="btn link" id="report-clear">Remove my prices</button>
       <span class="grow"></span>
       <button type="button" class="btn" value="cancel" data-close>Cancel</button>
-      <button type="submit" class="btn primary" value="save">Save price</button>
+      <button type="submit" class="btn primary" id="report-save" value="save">Save</button>
     </div>
   </form>
 </dialog>

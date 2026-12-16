@@ -11,6 +11,7 @@ import { fetchShared, shareReport, sharedEnabled, eiaProxy, fetchEstimateInputs,
 import { DEMO_PLACE, demoStations, DEMO_AVERAGES } from './demo.js';
 import { fetchAverages, areasFor, averagesFromInputs, areaValueFn, stationEstimates } from './averages.js';
 import { estimatesReady, READY } from './estimate.js';
+import { parsePrice, checkPrices } from './entry.js';
 import { GOOGLE } from './config.js';
 import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
 
@@ -177,6 +178,46 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
       <span class="per">/${volUnit()}</span></div>`;
   }
 
+  // ---------- quick reporting prompts ----------
+  const KEY_TRIP = 'gf.trip.v1'; // the station you last asked directions to
+  const nudgeOff = new Set(); // prompts closed this session
+
+  /** The station you are at: located by GPS within 150 m of it. */
+  function atStation() {
+    const pl = state.place;
+    if (!pl?.gps || state.demo || !(pl.gps.accuracy <= 150) || !state.rows.length) return null;
+    const near = state.rows.reduce((m, r) => (r.km < m.km ? r : m));
+    return near.km <= 0.15 ? near : null;
+  }
+
+  function lastTrip() {
+    try {
+      const t = JSON.parse(localStorage.getItem(KEY_TRIP));
+      return t && Date.now() - t.at < 3 * 3600e3 ? t : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** "At Mobil? Add the prices you see", or after directions, "Got gas at Mobil?". */
+  function nudge() {
+    if (state.demo || !state.rows.length) return null;
+    const here = atStation();
+    if (here && !nudgeOff.has(here.s.id)) return { r: here, text: (n) => `At <b>${n}</b>? Add the prices you see` };
+    const trip = lastTrip();
+    if (!trip || Date.now() - trip.at < 3 * 60e3) return null; // not back yet
+    const r = state.rows.find((x) => x.s.id === trip.id);
+    return r && !nudgeOff.has(r.s.id) ? { r, text: (n) => `Got gas at <b>${n}</b>? Add the prices you saw` } : null;
+  }
+
+  function nudgeHtml() {
+    const n = nudge();
+    if (!n) return '';
+    return `<div class="nudge"><button type="button" class="go" data-report="${esc(n.r.s.id)}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edit"/></svg><span>${n.text(esc(n.r.s.name))}</span></button>
+      <button type="button" class="x" data-nudge-off="${esc(n.r.s.id)}" aria-label="Not now">×</button></div>`;
+  }
+
   /** An estimate: dashed, rounded to the cent, marked ≈ and "est.". */
   function estSign(e, size = '') {
     const parts = nf(e.currency, 2).formatToParts(e.value);
@@ -196,31 +237,31 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
   }
 
   function renderSummary() {
-    const el = $('#summary');
-    if (!state.place || state.loading) return (el.innerHTML = '');
+    $('#summary').innerHTML = state.place && !state.loading ? nudgeHtml() + summaryHtml() : '';
+  }
+
+  function summaryHtml() {
     const { cheapest, avg, bestValue, priced, fill } = state.stats;
     const u = units();
     const gradeLabel = GRADES.find((g) => g.id === state.settings.grade).label.toLowerCase();
     const radius = $('#radius').selectedOptions[0]?.textContent.replace('Within ', '') || formatDistance(state.settings.radiusKm, u);
     if (!state.rows.length) {
-      el.innerHTML = `<div class="hero quiet"><p class="lead">No stations within ${esc(radius)} of ${esc(state.place.label)}.</p><p>Try a wider radius.</p></div>`;
-      return;
+      return `<div class="hero quiet"><p class="lead">No stations within ${esc(radius)} of ${esc(state.place.label)}.</p><p>Try a wider radius.</p></div>`;
     }
     const aa = areaAvg();
     if (!cheapest) {
       const est = state.stats.estimated;
-      el.innerHTML = `<div class="hero quiet">
+      return `<div class="hero quiet">
         ${aa ? `<span class="kicker">${esc(aa.area)} average ${esc(gradeLabel)}, ${aa.today ? 'estimated for today' : `week of ${esc(aa.week)}`}</span>
           <span class="hero-main">${priceSign({ price: aa.value, currency: aa.currency }, 'big avg')}
           <span class="hero-txt"><strong>≈ ${esc(money(aa.value * fill, aa.currency, 2))}</strong><span>for a ${fill} ${volUnit()} fill-up at the average price</span></span></span>
           <p class="avg-note">${esc(avgDetail(aa))}</p>` : ''}
         <p class="lead">${state.rows.length} stations within ${esc(radius)}, ${est ? `no current prices; ${est} with an estimate (≈)` : 'no station prices yet'}.</p>
         <p>${esc(noPriceHint())}</p></div>`;
-      return;
     }
     const save = avg - cheapest.price;
     const vu = volUnit();
-    el.innerHTML = `<button type="button" class="hero" data-select="${esc(cheapest.s.id)}">
+    return `<button type="button" class="hero" data-select="${esc(cheapest.s.id)}">
       <span class="kicker">Cheapest ${esc(gradeLabel)} within ${esc(radius)}</span>
       <span class="hero-main">${priceSign(cheapest, 'big')}
         <span class="hero-txt"><strong>${esc(cheapest.s.name)}</strong>
@@ -323,7 +364,7 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
             </span>
           </button>
           <div class="card-actions">
-            <a class="btn small" href="https://www.google.com/maps/dir/?api=1&destination=${dest}" target="_blank" rel="noopener">
+            <a class="btn small" data-trip="${esc(s.id)}" href="https://www.google.com/maps/dir/?api=1&destination=${dest}" target="_blank" rel="noopener">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-route"/></svg>Directions</a>
             <button type="button" class="btn small" data-report="${esc(s.id)}">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edit"/></svg>${p ? 'Update price' : 'Add price'}</button>
@@ -518,6 +559,12 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
       state.loading = false;
       render();
       fitMap();
+      if (state.addHere && !demo) {
+        state.addHere = false;
+        const here = atStation();
+        if (here) openReport(here.s.id);
+        else toast('No station within 150 m of you. Tap “Add price” on the one you’re at.');
+      }
     } catch (e) {
       state.loading = false;
       state.stations = [];
@@ -526,15 +573,16 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     }
   }
 
-  function locate() {
+  function locate(_, { precise = false } = {}) {
     if (!navigator.geolocation) return renderStatus('This browser cannot share location. Type a city or ZIP instead.', 'err');
     $('#welcome').hidden = true;
     document.body.classList.add('has-place');
     renderSkeleton();
     renderStatus('Getting your location…');
     navigator.geolocation.getCurrentPosition(
-      (pos) => load({ lat: pos.coords.latitude, lon: pos.coords.longitude, label: '', country: '' }),
+      (pos) => load({ lat: pos.coords.latitude, lon: pos.coords.longitude, label: '', country: '', gps: { accuracy: pos.coords.accuracy } }),
       (err) => {
+        state.addHere = false;
         const msg =
           err.code === err.PERMISSION_DENIED
             ? 'Location is blocked for this site. Allow it in your browser, or type a city or ZIP above.'
@@ -547,34 +595,76 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
         renderStatus(msg, 'err');
         $('#q').focus();
       },
-      { enableHighAccuracy: false, timeout: 15000, maximumAge: 5 * 60 * 1000 },
+      precise ? { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 } : { enableHighAccuracy: false, timeout: 15000, maximumAge: 5 * 60 * 1000 },
     );
   }
 
   // ---------- dialogs ----------
+  // Every grade on one form: type what the sign shows, leave the rest blank.
   let reportTarget = null;
+  let reportWarned = false; // possible typos were pointed out; saving again goes through
   function openReport(id) {
     const r = state.rows.find((x) => x.s.id === id);
     if (!r) return;
     reportTarget = r;
-    const grade = GRADES.find((g) => g.id === state.settings.grade);
-    const currency = r.currency || (state.demo ? 'USD' : currencyFor(state.place.country));
+    reportWarned = false;
+    const currency = r.p?.currency || (state.demo ? 'USD' : currencyFor(state.place.country));
+    const vu = volUnit();
+    const sym = priceParts(1, currency).sym;
+    const grades = GRADES.filter((g) => !(g.id === 'diesel' && r.s.diesel === false));
     $('#report-station').textContent = `${r.s.name}${r.s.address ? ' · ' + r.s.address : ''}`;
-    $('#report-grade-label').textContent = `${grade.label} price`;
-    $('#report-currency').textContent = priceParts(1, currency).sym;
-    $('#report-unit').textContent = `/${volUnit()}`;
-    // Google's prices are shown, never copied into a report.
-    $('#report-value').value = r.price != null && r.p?.source !== 'google' ? r.price.toFixed(3) : '';
-    $('#report-clear').hidden = !state.reports[id]?.[state.settings.grade];
+    const auto = parsePrice('3499', currency)?.auto;
+    $('#report-tip').textContent = `Type what the sign shows${auto ? `: 3499 for ${money(3.499, currency, 3)}` : ''}. Leave a grade blank if you didn’t see it.`;
+    $('#report-rows').innerHTML = grades
+      .map((g) => {
+        // A shared price or your own can be confirmed with one tap. Google's prices
+        // are never copied into a report, and estimates aren't prices.
+        const p = r.s.prices[g.id];
+        const last = p && ['shared', 'you'].includes(p.source) && p.currency === currency ? convertPrice(p.value, p.unit, vu) : null;
+        return `<div class="prow" data-row="${g.id}">
+          <label for="rp-${g.id}">${esc(g.label)}</label>
+          <div class="money"><span>${esc(sym)}</span><input id="rp-${g.id}" name="${g.id}" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="done" aria-describedby="rh-${g.id}"><span>/${vu}</span></div>
+          <p class="phint" id="rh-${g.id}">${last != null ? `<button type="button" class="chip" data-same="${last.toFixed(3)}">Still ${esc(money(last, currency, 3))}? (${esc(timeAgo(p.at))})</button>` : ''}</p>
+        </div>`;
+      })
+      .join('');
+    $('#report-error').textContent = '';
+    $('#report-save').textContent = 'Save';
+    $('#report-clear').hidden = !Object.keys(state.reports[id] || {}).length;
     $('#report').dataset.currency = currency;
     $('#report-note').textContent = sharing()
       ? 'Shared with everyone using Gasfinder, with the station and the time. Nothing about you is shared. The newest report is shown, so to fix a mistake, save the right price.'
       : 'Saved on this device and shown as “Your report”, with the time you entered it.';
     $('#report').showModal();
-    $('#report-value').select();
+    $(`#rp-${grades.some((g) => g.id === state.settings.grade) ? state.settings.grade : grades[0].id}`).focus();
   }
 
-  function openSettings() {
+  /** Under a grade's box: what was understood ("= $3.499"), a warning, or the one-tap confirm. */
+  function reportHint(grade, { warn = '' } = {}) {
+    const row = document.querySelector(`[data-row="${grade}"]`);
+    if (!row) return;
+    const input = row.querySelector('input');
+    const hint = row.querySelector('.phint');
+    const chip = hint.querySelector('.chip');
+    const currency = $('#report').dataset.currency;
+    const parsed = parsePrice(input.value, currency);
+    row.classList.toggle('warn', !!warn);
+    hint.querySelector('.said')?.remove();
+    if (chip) chip.hidden = !!input.value.trim();
+    let text = warn;
+    if (!text && input.value.trim()) text = parsed ? (parsed.auto || /,/.test(input.value) ? `= ${money(parsed.value, currency, 3)}` : '') : 'Not a price';
+    if (text) hint.insertAdjacentHTML('beforeend', `<span class="said">${esc(text)}</span>`);
+  }
+
+  /** Words for a possible typo found by checkPrices. */
+  function warnText(grade, w, currency) {
+    const label = GRADES.find((g) => g.id === grade).label;
+    if (w.kind === 'avg') return `Check this: the area average is ${money(w.avg, currency, 3)}`;
+    if (w.kind === 'order') return `Check this: ${label.toLowerCase()} is usually more than regular`;
+    return 'Check this: that’s outside the usual US range';
+  }
+
+    function openSettings() {
     const f = $('#settings-form');
     const u = units();
     f.units.value = state.settings.units;
@@ -607,8 +697,23 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
   };
 
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-grade],[data-sort],[data-select],[data-report],[data-share],[data-close],#measure');
+    const trip = e.target.closest('a[data-trip]');
+    if (trip) {
+      // Asking directions usually means filling up there: offer to add the price on the way back.
+      try {
+        localStorage.setItem(KEY_TRIP, JSON.stringify({ id: trip.dataset.trip, at: Date.now() }));
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    const t = e.target.closest('[data-grade],[data-sort],[data-select],[data-report],[data-share],[data-close],[data-nudge-off],#measure');
     if (!t) return;
+    if (t.dataset.nudgeOff) {
+      nudgeOff.add(t.dataset.nudgeOff);
+      if (lastTrip()?.id === t.dataset.nudgeOff) localStorage.removeItem(KEY_TRIP);
+      return renderSummary();
+    }
     if (t.dataset.grade) update({ grade: t.dataset.grade });
     else if (t.dataset.sort) update({ sort: t.dataset.sort });
     else if (t.dataset.select) select(t.dataset.select);
@@ -693,31 +798,84 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
     }
   });
 
+  $('#report-rows').addEventListener('input', (e) => {
+    reportWarned = false;
+    $('#report-save').textContent = 'Save';
+    $('#report-error').textContent = '';
+    reportHint(e.target.name);
+  });
+  $('#report-rows').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-same]');
+    if (!chip) return;
+    const input = chip.closest('.prow').querySelector('input');
+    input.value = chip.dataset.same;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  });
+
   $('#report-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const value = parseFloat($('#report-value').value);
-    if (!reportTarget || !(value > 0)) return;
-    state.reports = saveReport(reportTarget.s.id, state.settings.grade, {
-      value, unit: volUnit(), currency: $('#report').dataset.currency, at: Date.now(),
-    });
+    if (!reportTarget) return;
+    const currency = $('#report').dataset.currency;
+    const vu = volUnit();
+    const entries = {};
+    let bad = null;
+    for (const input of $('#report-rows').querySelectorAll('input')) {
+      if (!input.value.trim()) continue;
+      const parsed = parsePrice(input.value, currency);
+      if (parsed) entries[input.name] = parsed.value;
+      else bad ||= input;
+      reportHint(input.name);
+    }
+    if (bad) return bad.focus();
+    if (!Object.keys(entries).length) {
+      $('#report-error').textContent = 'Type at least one price.';
+      return $('#report-rows input').focus();
+    }
+    if (!reportWarned) {
+      const avg = {};
+      if (currency === 'USD') for (const g of Object.keys(entries)) if (state.averages[g]) avg[g] = convertPrice(state.averages[g].value, 'gal', vu);
+      const warns = Object.entries(checkPrices(entries, { avg, currency, unit: vu }));
+      if (warns.length) {
+        for (const [g, w] of warns) reportHint(g, { warn: warnText(g, w, currency) });
+        reportWarned = true;
+        $('#report-save').textContent = 'Save anyway';
+        return $(`#rp-${warns[0][0]}`).focus();
+      }
+    }
+    const target = reportTarget;
+    const at = Date.now();
+    for (const [g, value] of Object.entries(entries)) state.reports = saveReport(target.s.id, g, { value, unit: vu, currency, at });
+    if (lastTrip()?.id === target.s.id) localStorage.removeItem(KEY_TRIP);
+    nudgeOff.add(target.s.id);
     $('#report').close();
     render();
-    const target = reportTarget;
     select(target.s.id, { scroll: true, fly: false });
-    if (!sharing()) return toast('Price saved');
-    toast('Price saved. Sharing…');
-    const currency = $('#report').dataset.currency;
-    // The area average this report sits under, so later estimates can move it with that average.
-    const area = currency === 'USD' && volUnit() === 'gal' ? state.averages[state.settings.grade]?.code : undefined;
-    shareReport({ station: target.s, grade: state.settings.grade, value, unit: volUnit(), currency, area })
-      .then((r) => toast(r === 'queued' ? 'Saved. It will be shared when the connection is back.' : 'Price shared. Thanks!'))
-      .catch((err) => toast(`Saved on this device only: ${err.message}`));
+    const n = Object.keys(entries).length;
+    const what = n === 1 ? 'Price' : `${n} prices`;
+    if (!sharing()) return toast(`${what} saved`);
+    toast(`${what} saved. Sharing…`);
+    // One request per grade, so one refused price doesn't hold up the others.
+    Promise.allSettled(
+      Object.entries(entries).map(([g, value]) =>
+        shareReport({
+          station: target.s, grade: g, value, unit: vu, currency,
+          // The area average this report sits under, so later estimates can move it with that average.
+          area: currency === 'USD' && vu === 'gal' ? state.averages[g]?.code : undefined,
+        }),
+      ),
+    ).then((rs) => {
+      const failed = rs.find((x) => x.status === 'rejected');
+      if (failed) toast(`Saved on this device; not shared: ${failed.reason.message}`);
+      else if (rs.some((x) => x.value === 'queued')) toast('Saved. It will be shared when the connection is back.');
+      else toast(`${n === 1 ? 'Price' : 'Prices'} shared. Thanks!`);
+    });
   });
   $('#report-clear').addEventListener('click', () => {
-    state.reports = clearReport(reportTarget.s.id, state.settings.grade);
+    for (const g of Object.keys(state.reports[reportTarget.s.id] || {})) state.reports = clearReport(reportTarget.s.id, g);
     $('#report').close();
     render();
-    toast('Your price was removed');
+    toast('Your prices for this station were removed from this device');
   });
 
   $('#settings-form').addEventListener('submit', (e) => {
@@ -738,7 +896,12 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
   const params = new URLSearchParams(location.search);
   const linkLat = parseFloat(params.get('lat'));
   const linkLon = parseFloat(params.get('lon'));
-  if (location.hash === '#demo') load({ ...DEMO_PLACE }, { demo: true });
+  if (params.has('add')) {
+    // "Add a price" shortcut on the home-screen icon.
+    history.replaceState(null, '', location.pathname);
+    state.addHere = true;
+    locate(null, { precise: true });
+  } else if (location.hash === '#demo') load({ ...DEMO_PLACE }, { demo: true });
   else if (Math.abs(linkLat) <= 90 && Math.abs(linkLon) <= 180) {
     // Opened from a shared station link: show that area and pick the station.
     if (GRADES.some((g) => g.id === params.get('grade'))) state.settings.grade = params.get('grade');
@@ -752,6 +915,10 @@ import { loadGoogleMaps, leafletView, googleView } from './mapview.js';
       ?.query({ name: 'geolocation' })
       .then((p) => p.state === 'granted' && locate())
       .catch(() => {});
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.place && !state.loading) renderSummary();
+  });
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

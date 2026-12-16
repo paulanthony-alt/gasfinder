@@ -162,7 +162,9 @@ export async function shareReport({ station, grade, value, unit, currency, area 
     await call('price_reports', row, { minimal: true });
     return 'shared';
   } catch (e) {
-    // 4xx means the server refused this report (rate limit, duplicate, bad value): don't retry.
+    // The same price from this device in the last 10 minutes: it is already shared.
+    if (e.status === 400 && /just reported/.test(e.message)) return 'shared';
+    // 4xx means the server refused this report (rate limit, bad value): don't retry.
     if (e.status && e.status < 500) throw e;
     queue((q) => [...q.filter((r) => !(r.station_id === row.station_id && r.grade === grade)), row]);
     return 'queued';

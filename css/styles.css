@@ -250,6 +250,27 @@ body.has-place .welcome { display: none; }
 .money { display: flex; align-items: center; gap: 8px; font: 700 34px/1 var(--head); }
 .money input { flex: 1; min-height: 60px; font: 700 34px/1 var(--head); font-variant-numeric: tabular-nums; }
 .money span:last-child { font-size: 20px; color: var(--muted); }
+/* Price report: one row per grade. */
+.prows { display: grid; gap: 10px; }
+.prow { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: center; gap: 2px 10px; }
+.prow > label { font: 700 20px/1 var(--head); }
+.prow .money { font-size: 26px; gap: 6px; }
+.prow .money input { min-height: 50px; font-size: 28px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); width: 100%; min-width: 0; }
+.prow .money span:last-child { font-size: 16px; }
+.prow.warn .money input { border-color: var(--hot); box-shadow: 0 0 0 1px var(--hot); }
+.phint { grid-column: 2; margin: 0; min-height: 0; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.phint:empty { display: none; }
+.prow.warn .phint { color: var(--hot); font-weight: 600; }
+.chip { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 999px; padding: 6px 10px; font: 600 13px/1 var(--body); cursor: pointer; min-height: 32px; }
+.chip:hover { border-color: var(--ink); }
+.perr { margin: 0; color: var(--hot); font-weight: 600; font-size: 14px; }
+.perr:empty { display: none; }
+
+/* "At Mobil? Add the prices you see" */
+.nudge { display: flex; align-items: center; gap: 4px; margin-bottom: 10px; border-radius: var(--r); background: var(--sun); color: var(--sun-ink); }
+.nudge .go { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 6px 8px 14px; border: 0; background: none; color: inherit; font: 600 17px/1.2 var(--body); text-align: left; cursor: pointer; }
+.nudge .go svg { width: 22px; height: 22px; flex: none; }
+.nudge .x { border: 0; background: none; color: inherit; width: 44px; height: 44px; font-size: 24px; line-height: 1; cursor: pointer; border-radius: 999px; }
 .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
 .grow { flex: 1; }
 @media (max-width: 600px) {

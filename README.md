@@ -42,6 +42,8 @@ One-time setup, about 5 minutes, free tier:
 
 The anon key is meant to be public. The database lets it do only two things: add a report (checked, and limited to 30 an hour per device) and read recent reports inside a small map area. Nobody can edit or delete reports, or read the anonymous device ids. A report contains the station, its position, the grade, the price and the time, nothing about the person. Each person can turn sharing off in Settings.
 
+**Adding prices quickly.** One form takes every grade on the sign; leave the others blank. Type the digits as shown: `3499` means $3.499 (also for other currencies priced in single units, such as €1.859). A price someone already shared can be confirmed with one tap (“Still $3.399?”); Google's prices and estimates never can. The app offers the form by itself when your location puts you within 150 m of a station, and when you come back to the app a few minutes after asking directions to one (for 3 hours). On a phone with the app installed, long-press its icon for **Add a price**: it finds you and opens the form for the station you're at. Before saving, a price more than 30% from the area average, outside $1.50–$9 a gallon, or a mid or premium below regular is pointed out once (“Save anyway” saves it).
+
 Reports that fail to send because of a network problem are kept and sent the next time the app loads stations. To delete old rows, see the end of `schema.sql`.
 
 ## Google prices (free tier)
@@ -100,7 +102,7 @@ It is published with GitHub Pages at https://paulanthony-alt.github.io/gasfinder
 npm test
 ```
 
-Unit tests cover the distance maths, unit conversion, trip cost, station parsing, price merging, area averages, shared reports, the area mapping by county, the trend models, station estimates and their accuracy checks, and the `sync-averages` function (with the network mocked).
+Unit tests cover the distance maths, unit conversion, trip cost, station parsing, price merging, area averages, shared reports, price entry and typo checks, the area mapping by county, the trend models, station estimates and their accuracy checks, and the `sync-averages` function (with the network mocked).
 
 ## Files
 
@@ -120,6 +122,7 @@ Unit tests cover the distance maths, unit conversion, trip cost, station parsing
 | `supabase/schedule.sql` | Runs `sync-averages` every 6 hours with `pg_cron` |
 | `supabase/functions/` | Edge functions: `google-prices` (Google Places, capped at the free allowance), `eia` (averages with the server's EIA key) and `sync-averages` (EIA and NYSERDA figures, models and checks) |
 | `scripts/inject-keys.mjs` | Deploy step: writes the Google Maps browser key from the repository secret |
+| `js/entry.js` | Reading typed prices (3499 → 3.499) and spotting likely typos |
 | `js/store.js` | Settings and reports in localStorage |
 | `js/demo.js` | Sample data |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline shell, install and home-screen icons |
